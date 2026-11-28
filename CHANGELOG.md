@@ -2,6 +2,23 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.18 (2026-11-28)
+
+### Fixes
+- **4K / 2K Original Image Download & Spec Resolution (#218)**:
+  - Appended `?original=1` (and stripped any `w=` thumbnail query) when fetching generated/uploaded images from `handraw-style.com` in both `jobs.Manager.runSite` and Website History「下载到本地」(`siteHistoryDownload`), fixing 4K/2K downloads being downscaled to 1600px WebP.
+  - Updated `resolveSiteSpec` to prefer fresh 5-minute cached specs with exact resolution matching and refresh `/api/economy/public-models` before falling back when a requested resolution (`2k`/`4k`) is absent from cache.
+  - Wired BYOK image providers (`runProvider`) to honor `2k`/`4k` resolution tiers via `SizeForRatioAndResolution` and resolution-aware size selection.
+- **Production Log Audit & Domestic Update Reliability (#218)**:
+  - Fixed `POST /api/update/resources` returning HTTP 500 when standalone manifest mirrors are unavailable: added 8s per-mirror timeout and ensured online catalog & built-in Skill sync still succeed cleanly.
+  - Raised `GET /files/remote` proxy timeout to 15s, propagated upstream 4xx (e.g. `404`/`403`/`429`) instead of masking them as `502`, and fixed site domain attribution for relative `/uploads/...` proxy errors.
+  - Reordered `updater` asset download fallback so domestic mirrors (Gitee CDN and `handraw-style.com/static/client`) are always attempted before GitHub.
+  - Suppressed expected dev/preview `"未内置更新公钥"` noise in `updater_download` telemetry.
+
+### Features
+- **Default Image Model (`gpt-image-2.6`) (#219)**:
+  - Set `site:gpt-image-2.6` as the default image generation model across Studio, Chat, Article, Canvas, Series, and QuickShot when no custom default model is configured in Settings.
+
 ## v0.6.17 (2026-11-28)
 
 ### Copyright Cleanup & Web-Integrated Catalog

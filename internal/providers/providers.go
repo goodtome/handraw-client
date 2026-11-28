@@ -926,3 +926,55 @@ func SizeForRatio(ratio string) string {
 	}
 	return "auto"
 }
+
+// SizeForRatioAndResolution maps aspect ratio + resolution tier (1k/2k/4k) to
+// pixel dimensions for BYOK OpenAI-compatible image providers (#218).
+func SizeForRatioAndResolution(ratio, resolution string) string {
+	res := strings.ToLower(strings.TrimSpace(resolution))
+	switch res {
+	case "4k":
+		switch ratio {
+		case "1:1":
+			return "4096x4096"
+		case "2:3":
+			return "2730x4096"
+		case "3:2":
+			return "4096x2730"
+		case "3:4", "4:5":
+			return "3072x4096"
+		case "4:3", "5:4":
+			return "4096x3072"
+		case "16:9":
+			return "4096x2304"
+		case "9:16":
+			return "2304x4096"
+		case "2.35:1", "21:9":
+			return "4096x1744"
+		default:
+			return "4096x4096"
+		}
+	case "2k":
+		switch ratio {
+		case "1:1":
+			return "2048x2048"
+		case "2:3":
+			return "1365x2048"
+		case "3:2":
+			return "2048x1365"
+		case "3:4", "4:5":
+			return "1536x2048"
+		case "4:3", "5:4":
+			return "2048x1536"
+		case "16:9":
+			return "2048x1152"
+		case "9:16":
+			return "1152x2048"
+		case "2.35:1", "21:9":
+			return "2560x1088"
+		default:
+			return "2048x2048"
+		}
+	default:
+		return SizeForRatio(ratio)
+	}
+}

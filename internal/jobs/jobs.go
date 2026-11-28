@@ -601,11 +601,9 @@ func (m *Manager) runProvider(ctx context.Context, spec Spec) ([]byte, error) {
 	if prov == nil {
 		return nil, fmt.Errorf("接口 %s 已被删除", pid)
 	}
-	req := providers.ImageRequest{Model: model, Prompt: spec.Prompt, Size: providers.SizeForRatio(spec.Ratio), Quality: spec.Quality, N: 1}
-	for _, sz := range modelSizes(*prov, model) {
-		if sz != "" {
-			req.Size = pickSize(sz, spec.Ratio, req.Size)
-		}
+	req := providers.ImageRequest{Model: model, Prompt: spec.Prompt, Size: providers.SizeForRatioAndResolution(spec.Ratio, spec.Resolution), Quality: spec.Quality, N: 1}
+	if sizes := modelSizes(*prov, model); len(sizes) > 0 {
+		req.Size = pickSizeForResolution(sizes, spec.Ratio, spec.Resolution, req.Size)
 	}
 	for _, r := range spec.Refs {
 		b, err := os.ReadFile(r)
@@ -642,6 +640,12 @@ func modelSizes(p settings.Provider, model string) []string {
 // pickSize keeps the default unless the model lists sizes; then picks the
 // first listed size with the same orientation.
 func pickSize(listed, ratio, def string) string {
+	return pickSizeForResolution([]string{listed}, ratio, "", def)
+}
+
+// pickSizeForResolution chooses a listed model size matching the desired
+// orientation and closest to the target resolution long edge (#218).
+func pickSizeForResolution(listed []string, ratio, resolution, def string) string {
 	want := "square"
 	switch providers.SizeForRatio(ratio) {
 	case "1024x1536":
@@ -649,18 +653,48 @@ func pickSize(listed, ratio, def string) string {
 	case "1536x1024":
 		want = "landscape"
 	}
-	var w, h int
-	if _, err := fmt.Sscanf(listed, "%dx%d", &w, &h); err != nil {
-		return def
+	targetLong := 0
+	var dw, dh int
+	if _, err := fmt.Sscanf(def, "%dx%d", &dw, &dh); err == nil {
+		targetLong = max(dw, dh)
 	}
-	orient := "square"
-	if h > w {
-		orient = "portrait"
-	} else if w > h {
-		orient = "landscape"
+	if targetLong == 0 {
+		switch strings.ToLower(strings.TrimSpace(resolution)) {
+		case "4k":
+			targetLong = 4096
+		case "2k":
+			targetLong = 2048
+		default:
+			targetLong = 1536
+		}
 	}
-	if orient == want {
-		return listed
+	best := ""
+	bestDiff := 1 << 30
+	for _, sz := range listed {
+		var w, h int
+		if _, err := fmt.Sscanf(strings.TrimSpace(sz), "%dx%d", &w, &h); err != nil || w <= 0 || h <= 0 {
+			continue
+		}
+		orient := "square"
+		if h > w {
+			orient = "portrait"
+		} else if w > h {
+			orient = "landscape"
+		}
+		if orient != want {
+			continue
+		}
+		diff := max(w, h) - targetLong
+		if diff < 0 {
+			diff = -diff
+		}
+		if best == "" || diff < bestDiff {
+			best = strings.TrimSpace(sz)
+			bestDiff = diff
+		}
+	}
+	if best != "" {
+		return best
 	}
 	return def
 }
@@ -1040,7 +1074,7 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 		}
 		return nil, 0, errors.New(msg)
 	}
-	data, _, err := m.Site.Fetch(ctx, res.Images[0])
+	data, _, err := m.Site.FetchOriginal(ctx, res.Images[0])
 	if err != nil {
 		return nil, 0, fmt.Errorf("下载网站生成的图片失败：%w", err)
 	}

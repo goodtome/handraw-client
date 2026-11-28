@@ -271,6 +271,55 @@ func needsToken(p string) bool {
 	return true
 }
 
+// WithOriginalQuery ensures same-origin /generated/ and /uploads/ media URLs
+// explicitly request the lossless full-resolution original (`original=1`) rather
+// than handraw-web's 1600px display WebP derivative (#218).
+func WithOriginalQuery(base, ref string) string {
+	raw := strings.TrimSpace(ref)
+	if raw == "" {
+		return raw
+	}
+	isRel := strings.HasPrefix(raw, "/")
+	uStr := raw
+	if isRel {
+		uStr = strings.TrimRight(base, "/") + raw
+	}
+	pu, err := url.Parse(uStr)
+	if err != nil {
+		return raw
+	}
+	bu, err := url.Parse(strings.TrimRight(base, "/"))
+	if err != nil || bu == nil {
+		return raw
+	}
+	sameOrigin := strings.EqualFold(pu.Scheme, bu.Scheme) && strings.EqualFold(pu.Host, bu.Host)
+	if !sameOrigin {
+		return raw
+	}
+	if !strings.HasPrefix(pu.Path, "/generated/") && !strings.HasPrefix(pu.Path, "/uploads/") {
+		return raw
+	}
+	q := pu.Query()
+	q.Del("w")
+	if q.Get("original") == "" && q.Get("download") == "" {
+		q.Set("original", "1")
+	}
+	pu.RawQuery = q.Encode()
+	if isRel {
+		if pu.RawQuery != "" {
+			return pu.Path + "?" + pu.RawQuery
+		}
+		return pu.Path
+	}
+	return pu.String()
+}
+
+// FetchOriginal downloads a site image with `?original=1` appended on same-origin
+// /generated/ and /uploads/ paths so 2K/4K outputs are never downscaled to display WebP (#218).
+func (c *Client) FetchOriginal(ctx context.Context, ref string) ([]byte, string, error) {
+	return c.Fetch(ctx, WithOriginalQuery(c.base(), ref))
+}
+
 func (c *Client) Fetch(ctx context.Context, ref string) ([]byte, string, error) {
 	u := ref
 	if strings.HasPrefix(ref, "/") {

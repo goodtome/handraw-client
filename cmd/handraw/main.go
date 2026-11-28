@@ -225,6 +225,9 @@ func bootBackend(ctx context.Context) (*server.Server, func(), error) {
 		if err == nil {
 			return
 		}
+		if strings.Contains(err.Error(), "未内置更新公钥") {
+			return
+		}
 		tel.ReportError(telemetry.ErrorReport{
 			Category: "updater_download",
 			Severity: "error",

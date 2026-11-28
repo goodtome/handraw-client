@@ -481,7 +481,12 @@ func (s *Server) observeMedia(routeName string, fn http.HandlerFunc) http.Handle
 		if st >= 500 || st == http.StatusTooManyRequests || isRemoteHost403 {
 			dom := ""
 			if routeName == "GET /files/remote" {
-				dom = telemetry.SanitizeDomain(r.URL.Query().Get("url"))
+				rawInner := strings.TrimSpace(r.URL.Query().Get("url"))
+				if strings.HasPrefix(rawInner, "/") && s.Site != nil {
+					dom = telemetry.SanitizeDomain(s.Site.Base())
+				} else {
+					dom = telemetry.SanitizeDomain(rawInner)
+				}
 			} else if routeName == "GET /files/pack" {
 				dom = "pack"
 			} else if routeName == "GET /files/local" {
@@ -491,6 +496,10 @@ func (s *Server) observeMedia(routeName string, fn http.HandlerFunc) http.Handle
 			if st >= 500 {
 				sev = "error"
 			}
+			msg := fmt.Sprintf("%s returned HTTP %d", routeName, st)
+			if up := strings.TrimSpace(cw.Header().Get("X-Handraw-Upstream-Status")); up != "" {
+				msg += " (upstream " + up + ")"
+			}
 			s.Telemetry.ReportError(telemetry.ErrorReport{
 				Category: "media_proxy_err",
 				Severity: sev,
@@ -498,7 +507,7 @@ func (s *Server) observeMedia(routeName string, fn http.HandlerFunc) http.Handle
 				Route:    routeName,
 				Domain:   dom,
 				Status:   st,
-				Message:  fmt.Sprintf("%s returned HTTP %d", routeName, st),
+				Message:  msg,
 			})
 		}
 	}

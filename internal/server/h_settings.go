@@ -1015,12 +1015,13 @@ func (s *Server) updateResources(w http.ResponseWriter, r *http.Request) (any, e
 	if s.PackDir == "" {
 		return nil, bad("未配置可写资源目录")
 	}
-	plan, err := s.Updater.PlanResources(r.Context(), s.PackDir)
-	if err != nil {
-		return nil, err
-	}
 	resChanged := 0
-	if len(plan.Changed) > 0 || len(plan.Removed) > 0 {
+	var planErr error
+	if plan, err := s.Updater.PlanResources(r.Context(), s.PackDir); err != nil {
+		// Do not abort with HTTP 500 when an external manifest mirror is absent or unreachable;
+		// continue syncing the live website exclusive/community catalog and built-in Skill (#218).
+		planErr = err
+	} else if plan != nil && (len(plan.Changed) > 0 || len(plan.Removed) > 0) {
 		if err := s.Updater.ApplyResources(r.Context(), s.PackDir, plan, func(done, total int) {
 			s.Emit("resource_update", map[string]any{"done": done, "total": total})
 		}); err != nil {
@@ -1051,12 +1052,19 @@ func (s *Server) updateResources(w http.ResponseWriter, r *http.Request) (any, e
 			s.Emit("skills", map[string]any{"updated": true, "changed": true, "id": sk.ID, "version": sk.Version})
 		}
 	}
-	return map[string]any{
+	if planErr != nil && !catalogSynced && !skillUpdated {
+		return nil, &apiError{Status: http.StatusBadGateway, Code: "resource_sync_unavailable", Msg: "暂时无法连接资源同步服务，请检查网络后重试"}
+	}
+	out := map[string]any{
 		"updated":       resChanged > 0 || skillUpdated || catalogSynced,
 		"changed":       resChanged,
 		"catalogSynced": catalogSynced,
 		"skillUpdated":  skillUpdated,
 		"skillVersion":  skillVersion,
 		"status":        s.Updater.Status(),
-	}, nil
+	}
+	if planErr != nil {
+		out["resourceNote"] = "已同步官网最新画风目录（内置基础资源包随客户端版本更新）"
+	}
+	return out, nil
 }

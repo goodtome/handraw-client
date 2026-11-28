@@ -85,8 +85,12 @@ function installGlobalErrorHandlers() {
       if (u.origin === location.origin) {
         if (u.pathname === "/files/remote") {
           route = "/files/remote";
-          const inner = u.searchParams.get("url") || "";
-          try { domain = new URL(inner, location.origin).hostname.toLowerCase(); } catch { domain = "remote"; }
+          const inner = (u.searchParams.get("url") || "").trim();
+          if (inner.startsWith("/")) {
+            domain = "handraw-style.com";
+          } else {
+            try { domain = new URL(inner, location.origin).hostname.toLowerCase(); } catch { domain = "remote"; }
+          }
         } else if (u.pathname.startsWith("/files/pack/")) {
           // Pack paths are public official catalog paths (no PII); preserve the
           // relative asset path so broken pack thumbnails can be pinpointed (#202).

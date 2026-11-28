@@ -115,13 +115,21 @@ func (s *Server) fileRemote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	data, ct, err := s.Site.Fetch(ctx, targetURL)
 	if err != nil {
 		var upstream *site.APIError
-		if (!errors.As(err, &upstream) || upstream.Status >= 500) && serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=60") {
+		if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 {
+			w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(upstream.Status))
+			http.Error(w, "远端缩略图不可用", upstream.Status)
 			return
+		}
+		if serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=60") {
+			return
+		}
+		if errors.As(err, &upstream) && upstream.Status > 0 {
+			w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(upstream.Status))
 		}
 		http.Error(w, "拉取远端缩略图失败", http.StatusBadGateway)
 		return

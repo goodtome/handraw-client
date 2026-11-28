@@ -479,60 +479,78 @@ func parseSiteSpecs(raw json.RawMessage) []siteSpecEntry {
 	return out
 }
 
-func matchSiteSpec(specs []siteSpecEntry, modelOrID, wantRes, wantQual string) (siteSpecEntry, bool) {
+func matchSiteSpecStrict(specs []siteSpecEntry, modelOrID, wantRes, wantQual string) (siteSpecEntry, bool, bool) {
 	m := strings.ToLower(strings.TrimSpace(modelOrID))
 	res := strings.ToLower(strings.TrimSpace(wantRes))
 	qual := strings.ToLower(strings.TrimSpace(wantQual))
 	if m == "" || len(specs) == 0 {
-		return siteSpecEntry{}, false
+		return siteSpecEntry{}, false, false
 	}
 	for _, sp := range specs {
 		if strings.ToLower(strings.TrimSpace(sp.ID)) == m {
-			return sp, true
+			return sp, true, true
 		}
 	}
 	if res != "" && qual != "" {
 		for _, sp := range specs {
 			if strings.EqualFold(sp.Model, m) && strings.EqualFold(sp.Resolution, res) && strings.EqualFold(sp.Quality, qual) {
-				return sp, true
+				return sp, true, true
 			}
 		}
 	}
 	if res != "" {
 		for _, sp := range specs {
 			if strings.EqualFold(sp.Model, m) && strings.EqualFold(sp.Resolution, res) {
-				return sp, true
+				return sp, true, true
 			}
 		}
 	}
 	for _, sp := range specs {
 		if strings.EqualFold(sp.Model, m) {
-			return sp, true
+			return sp, true, res == ""
 		}
 	}
-	return siteSpecEntry{}, false
+	return siteSpecEntry{}, false, false
+}
+
+func matchSiteSpec(specs []siteSpecEntry, modelOrID, wantRes, wantQual string) (siteSpecEntry, bool) {
+	sp, ok, _ := matchSiteSpecStrict(specs, modelOrID, wantRes, wantQual)
+	return sp, ok
 }
 
 // resolveSiteSpec maps a website model + desired resolution/quality to a verified
-// specification ID from /api/economy/public-models (#61).
+// specification ID from /api/economy/public-models (#61, #218).
+// Uses the 5-min in-memory cache when an exact resolution match exists, and
+// refreshes live specs before ever falling back to a different resolution tier
+// so a stale SQLite cache never silently downgrades 4K/2K to 1K.
 func (s *Server) resolveSiteSpec(ctx context.Context, modelOrID, wantRes, wantQual string) (specID, effRes, effQual string) {
 	effRes = firstStr(strings.TrimSpace(wantRes), "1k")
 	effQual = firstStr(strings.TrimSpace(wantQual), "standard")
 
-	var cachedData json.RawMessage
-	if s.DB != nil && s.DB.GetKV("site_models_cache", &cachedData) == nil && len(cachedData) > 0 {
-		if sp, ok := matchSiteSpec(parseSiteSpecs(cachedData), modelOrID, wantRes, wantQual); ok {
-			return sp.ID, firstStr(sp.Resolution, effRes), firstStr(sp.Quality, effQual)
-		}
-	}
 	if s.Site != nil {
-		if raw, err := s.Site.PublicModels(ctx); err == nil && len(raw) > 0 {
+		cacheKey := "site_models:" + s.Site.Base()
+		if raw, ok := s.getMarketCache(cacheKey, 5*time.Minute); ok && len(raw) > 0 {
+			if sp, found, exact := matchSiteSpecStrict(parseSiteSpecs(raw), modelOrID, wantRes, wantQual); found && exact {
+				return sp.ID, firstStr(sp.Resolution, effRes), firstStr(sp.Quality, effQual)
+			}
+		}
+		pubCtx, cancel := context.WithTimeout(ctx, siteModelsFetchTimeout)
+		raw, err := s.Site.PublicModels(pubCtx)
+		cancel()
+		if err == nil && len(raw) > 0 {
+			s.setMarketCache(cacheKey, raw)
 			if s.DB != nil {
 				_ = s.DB.SetKV("site_models_cache", raw)
 			}
 			if sp, ok := matchSiteSpec(parseSiteSpecs(raw), modelOrID, wantRes, wantQual); ok {
 				return sp.ID, firstStr(sp.Resolution, effRes), firstStr(sp.Quality, effQual)
 			}
+		}
+	}
+	var cachedData json.RawMessage
+	if s.DB != nil && s.DB.GetKV("site_models_cache", &cachedData) == nil && len(cachedData) > 0 {
+		if sp, ok := matchSiteSpec(parseSiteSpecs(cachedData), modelOrID, wantRes, wantQual); ok {
+			return sp.ID, firstStr(sp.Resolution, effRes), firstStr(sp.Quality, effQual)
 		}
 	}
 	return "", effRes, effQual

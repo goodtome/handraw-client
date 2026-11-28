@@ -720,7 +720,7 @@ func (s *Server) siteHistoryDownload(w http.ResponseWriter, r *http.Request) (an
 	}
 	var imgs []store.Image
 	for i, imgURL := range body.Images {
-		data, _, err := s.Site.Fetch(r.Context(), imgURL)
+		data, _, err := s.Site.FetchOriginal(r.Context(), imgURL)
 		if err != nil {
 			return nil, err
 		}

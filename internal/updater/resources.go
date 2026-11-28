@@ -65,12 +65,15 @@ func LocalResourceVersion(dir string) string { return readManifest(dir).Version 
 func (u *Updater) PlanResources(ctx context.Context, dir string) (*Plan, error) {
 	var lastErr error
 	for _, base := range ResourceFeed {
-		raw, err := u.getLimit(ctx, base+"/manifest.json", maxMetadataBytes, nil)
+		mCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		raw, err := u.getLimit(mCtx, base+"/manifest.json", maxMetadataBytes, nil)
 		if err != nil {
+			cancel()
 			lastErr = err
 			continue
 		}
-		sig, err := u.getLimit(ctx, base+"/manifest.json.sig", maxSigBytes, nil)
+		sig, err := u.getLimit(mCtx, base+"/manifest.json.sig", maxSigBytes, nil)
+		cancel()
 		if err != nil {
 			lastErr = err
 			continue

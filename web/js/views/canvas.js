@@ -446,7 +446,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   const state = {
     docId: params.docId || docs[0]?.id || "",
     name: docs[0]?.name || "未命名画布",
-    modelRef: modRes.defaultModel || "site:seedream-4.5",
+    modelRef: modRes.defaultModel || "site:gpt-image-2.6",
     view: "free", // free | guided
     panX: 0,
     panY: 0,

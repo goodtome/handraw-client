@@ -416,7 +416,8 @@ func TestSiteModelsNormalization(t *testing.T) {
 		t.Fatalf("/api/models failed: %d %s", rr.Code, rr.Body.String())
 	}
 	var out struct {
-		Site []struct {
+		DefaultModel string `json:"defaultModel"`
+		Site         []struct {
 			Model             string `json:"model"`
 			PriceCents        int    `json:"priceCents"`
 			SupportsFreeQuota bool   `json:"supportsFreeQuota"`
@@ -427,6 +428,12 @@ func TestSiteModelsNormalization(t *testing.T) {
 	}
 	if len(out.Site) != 2 || out.Site[0].Model != "gpt-image-2.5" || out.Site[0].PriceCents != 3 || !out.Site[0].SupportsFreeQuota {
 		t.Fatalf("unexpected normalized site models: %+v", out.Site)
+	}
+	if out.DefaultModel != "site:gpt-image-2.6" {
+		t.Fatalf("expected defaultModel site:gpt-image-2.6 when unset, got %q", out.DefaultModel)
+	}
+	if got := resolveDefaultImageModel("site:gpt-image-2.5", nil); got != "site:gpt-image-2.5" {
+		t.Fatalf("expected explicit configured defaultModel preserved, got %q", got)
 	}
 }
 

@@ -21,7 +21,7 @@ export async function renderSeries(host, ctx, params = {}) {
   const session = studioSession(host, "series", {
     docId: "", title: "", topic: "", count: 3, style: defaultFreeStyleCode(styles), style2: "",
     layout: "", layoutMode: "ai", layoutRequirement: "", color: "", tone: "", mood: "",
-    ratio: "3:4", mode: "graphic-text", resolution: "1k", modelRef: modRes.defaultModel || "",
+    ratio: "3:4", mode: "graphic-text", resolution: "1k", modelRef: modRes.defaultModel || "site:gpt-image-2.6",
     textModelRef: modRes.sceneModels?.studioPlan || modRes.defaultTextModel || "",
     cards: [], selected: 0, composerMode: "series", activeRun: null,
   });

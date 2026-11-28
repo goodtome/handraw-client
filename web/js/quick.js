@@ -30,7 +30,7 @@ async function startQuick() {
   const initTheme = new URLSearchParams(location.search).get("theme");
   if (initTheme && themeIn) themeIn.value = initTheme;
 
-  const builtSel = buildGroupedModelSelect(modRes, settRes.settings?.defaultModel || modRes.defaultModel || "site:seedream-4.5");
+  const builtSel = buildGroupedModelSelect(modRes, settRes.settings?.defaultModel || modRes.defaultModel || "site:gpt-image-2.6");
   if (modelSelEl) {
     const initialModel = builtSel.value;
     clear(modelSelEl);

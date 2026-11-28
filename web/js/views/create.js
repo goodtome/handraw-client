@@ -64,12 +64,15 @@ export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts =
   }
 
   if (sel.options.length === 0) {
-    sel.appendChild(el("option", { value: "site:seedream-4.5" }, "Seedream 4.5（默认）"));
+    sel.appendChild(el("option", { value: "site:gpt-image-2.6" }, "gpt-image-2.6（默认）"));
   }
-  if (currentRef && Array.from(sel.options).some((o) => o.value === currentRef)) {
+  const hasOption = (v) => Boolean(v) && Array.from(sel.options).some((o) => o.value === v);
+  if (hasOption(currentRef)) {
     sel.value = currentRef;
-  } else if (modelsData.defaultModel && Array.from(sel.options).some((o) => o.value === modelsData.defaultModel)) {
+  } else if (hasOption(modelsData.defaultModel)) {
     sel.value = modelsData.defaultModel;
+  } else if (hasOption("site:gpt-image-2.6")) {
+    sel.value = "site:gpt-image-2.6";
   }
   return sel;
 }
@@ -278,7 +281,7 @@ export async function renderCreate(root, ctx, params = {}) {
     resolution: settings.defaultResolution || "1k",
     quality: "standard",
     redraw: false,
-    modelRef: modRes.defaultModel || "site:seedream-4.5",
+    modelRef: modRes.defaultModel || "site:gpt-image-2.6",
     textModelRef: modRes.sceneModels?.studioPlan || modRes.defaultTextModel || "",
     refs: [],
     refMeta: [],

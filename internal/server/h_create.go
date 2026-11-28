@@ -295,9 +295,37 @@ func (s *Server) fetchSiteModelsCached(ctx context.Context) json.RawMessage {
 	return empty
 }
 
+const DefaultSiteImageModelRef = "site:gpt-image-2.6"
+
+func resolveDefaultImageModel(configured string, siteModels []map[string]any) string {
+	if s := strings.TrimSpace(configured); s != "" {
+		return s
+	}
+	for _, m := range siteModels {
+		id, _ := m["model"].(string)
+		if id == "" {
+			id, _ = m["id"].(string)
+		}
+		if strings.EqualFold(strings.TrimSpace(id), "gpt-image-2.6") {
+			return DefaultSiteImageModelRef
+		}
+	}
+	for _, m := range siteModels {
+		id, _ := m["model"].(string)
+		if id == "" {
+			id, _ = m["id"].(string)
+		}
+		if id = strings.TrimSpace(id); id != "" {
+			return "site:" + id
+		}
+	}
+	return DefaultSiteImageModelRef
+}
+
 func (s *Server) models(w http.ResponseWriter, r *http.Request) (any, error) {
 	st := settings.Get()
 	siteModels := s.fetchSiteModelsCached(r.Context())
+	normSite := normalizeSiteModels(siteModels)
 	var imgProvs []settings.Provider
 	var txtProvs []settings.Provider
 	for _, p := range st.Providers {
@@ -334,13 +362,13 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) (any, error) {
 		txtProvs = []settings.Provider{}
 	}
 	return map[string]any{
-		"site":               normalizeSiteModels(siteModels),
+		"site":               normSite,
 		"siteAI":             normalizeSiteAIModels(siteModels),
 		"providers":          imgProvs,
 		"textProviders":      txtProvs,
 		"harnesses":          harnesses.Discover(st.Harnesses),
 		"sceneModels":        st.SceneModels,
-		"defaultModel":       st.DefaultModel,
+		"defaultModel":       resolveDefaultImageModel(st.DefaultModel, normSite),
 		"defaultTextModel":   st.DefaultTextModel,
 		"defaultVisionModel": st.DefaultVisionModel,
 		"costLimitCents":     st.CostLimitCents,

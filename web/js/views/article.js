@@ -79,7 +79,7 @@ export async function renderArticle(root, ctx, params = {}) {
     inlineRatio: "4:3",
     includeCover: true,
     resolution: "1k",
-    modelRef: modRes.defaultModel || "site:seedream-4.5",
+    modelRef: modRes.defaultModel || "site:gpt-image-2.6",
     textModelRef: modRes.sceneModels?.articleEdit || modRes.defaultTextModel || "",
     aiSkillIds: [],
     aiDrawerOpen: false,

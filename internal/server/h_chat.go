@@ -83,6 +83,9 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) (any, error) {
 	if imageModelRef == "" {
 		imageModelRef = strings.TrimSpace(st.DefaultModel)
 	}
+	if imageModelRef == "" {
+		imageModelRef = DefaultSiteImageModelRef
+	}
 	// Keep empty when caller doesn't force a resolution so site models automatically
 	// resolve to their first verified specification (e.g. 1k for gpt-image-2.5) (#61).
 	resolution := strings.TrimSpace(req.Resolution)

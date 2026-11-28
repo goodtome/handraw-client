@@ -371,7 +371,7 @@ export async function renderChat(root, ctx, params = {}) {
         skillIds: Array.isArray(data.skillIds) ? data.skillIds : [],
         directPrompt: Boolean(data.directPrompt),
         textModelRef: data.textModelRef || modRes.sceneModels?.chat || modRes.defaultTextModel || "site:auto",
-        imageModelRef: data.imageModelRef || modRes.defaultModel || "site:seedream-4.5",
+        imageModelRef: data.imageModelRef || modRes.defaultModel || "site:gpt-image-2.6",
         ratio: data.ratio || "3:4",
       },
     };
@@ -387,7 +387,7 @@ export async function renderChat(root, ctx, params = {}) {
       skillIds: skillsList.filter((sk) => sk.builtin && sk.enabled !== false).map((sk) => sk.id),
       directPrompt: false,
       textModelRef: modRes.sceneModels?.chat || modRes.defaultTextModel || "site:auto",
-      imageModelRef: modRes.defaultModel || "site:seedream-4.5",
+      imageModelRef: modRes.defaultModel || "site:gpt-image-2.6",
       ratio: "3:4",
     },
   });

@@ -490,18 +490,28 @@ func (u *Updater) ApplyIfReady() (bool, error) {
 	return true, nil
 }
 
+func isGitHubDownloadURL(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	return strings.Contains(low, "://github.com/") || strings.Contains(low, "://objects.githubusercontent.com/") || strings.Contains(low, "://release-assets.githubusercontent.com/")
+}
+
 // assetURLs returns deduplicated candidate download URLs for an asset,
-// preferring explicit Mirrors (e.g. Gitee Releases CDN) before asset.URL (#182).
+// preferring domestic mirrors (Gitee CDN and official handraw-style.com mirror)
+// before GitHub fallback so mainland China users never stall on GitHub (#182, #218).
 func assetURLs(a Asset) []string {
 	seen := map[string]bool{}
-	var out []string
+	var preferred, fallback []string
 	for _, raw := range append(append([]string{}, a.Mirrors...), a.URL) {
 		u := strings.TrimSpace(raw)
 		if u == "" || seen[u] {
 			continue
 		}
 		seen[u] = true
-		out = append(out, u)
+		if isGitHubDownloadURL(u) {
+			fallback = append(fallback, u)
+		} else {
+			preferred = append(preferred, u)
+		}
 	}
-	return out
+	return append(preferred, fallback...)
 }

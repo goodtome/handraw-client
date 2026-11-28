@@ -408,3 +408,22 @@ func TestDownloadClearsPreviousReadyState(t *testing.T) {
 		t.Fatalf("expected clean Ready state for 0.6.12 after Download, got %+v", st)
 	}
 }
+
+func TestAssetURLsPrioritizesDomesticMirrorsBeforeGitHub(t *testing.T) {
+	a := Asset{
+		Name: "handraw-darwin-arm64.zip",
+		URL:  "https://handraw-style.com/static/client/v0.6.18/handraw-darwin-arm64.zip",
+		Mirrors: []string{
+			"https://gitee.com/yang02010/handraw-client/releases/download/v0.6.18/handraw-darwin-arm64.zip",
+			"https://github.com/yang0/handraw-client/releases/download/v0.6.18/handraw-darwin-arm64.zip",
+			"https://handraw-style.com/static/client/v0.6.18/handraw-darwin-arm64.zip",
+		},
+	}
+	got := assetURLs(a)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 deduplicated URLs, got %v", got)
+	}
+	if got[0] != a.Mirrors[0] || got[1] != a.URL || got[2] != a.Mirrors[1] {
+		t.Fatalf("expected Gitee -> handraw-style.com -> GitHub order, got %v", got)
+	}
+}

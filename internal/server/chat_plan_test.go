@@ -263,3 +263,138 @@ func TestStudioChatPlanNeverAutoFillsUserOnlyMoreSettings(t *testing.T) {
 		t.Fatalf("expected explicit user More Settings preserved, got %+v", resUser.Common)
 	}
 }
+
+func TestStudioChatPlanVerbatimVsDesignRequest(t *testing.T) {
+	var relayHits atomic.Int32
+	var lastSystemPrompt string
+
+	mockRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			relayHits.Add(1)
+			var req struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if len(req.Messages) > 0 {
+				lastSystemPrompt = req.Messages[0].Content
+			}
+			// Simulate an over-eager LLM trying to rewrite the user's subject.
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"kind\":\"single\",\"reply\":\"已整理主题\",\"common\":{\"style1\":\"FA-001\",\"mode\":\"graphic-text\",\"ratio\":\"3:4\",\"colors\":[\"C-001\"]},\"items\":[{\"index\":1,\"title\":\"改写标题\",\"subject\":\"模型自作主张扩写的长画面描述\",\"displayCopy\":\"多余文字\"}]}"}}]}`))
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer mockRelay.Close()
+
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+	_ = secrets.Delete(secrets.SiteToken)
+	h := srv.Handler()
+
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id":      "verbatimrelay",
+		"name":    "测试文本中转",
+		"kind":    "openai",
+		"purpose": "text",
+		"baseUrl": mockRelay.URL + "/v1",
+		"apiKey":  "sk-test",
+		"enabled": true,
+		"models":  []map[string]any{{"id": "gpt-4o-mini", "name": "GPT-4o Mini"}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatalf("add provider failed: %d %s", rrProv.Code, rrProv.Body.String())
+	}
+
+	// 1. Plain input + locked style1 -> bypasses LLM completely, keeps text verbatim (#234).
+	plainText := "立秋的午后，一壶乌龙茶和两块桂花糕\n窗外有轻轻落下的银杏叶"
+	rrVerbatim := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":  plainText,
+		"modelRef": "verbatimrelay:gpt-4o-mini",
+		"selected": map[string]any{
+			"style1": "FA-001",
+			"mode":   "graphic-text",
+			"ratio":  "3:4",
+		},
+	})
+	if rrVerbatim.Code != 200 {
+		t.Fatalf("verbatim chat-plan status=%d body=%s", rrVerbatim.Code, rrVerbatim.Body.String())
+	}
+	var verbatimRes chatPlanResponse
+	if err := json.Unmarshal(rrVerbatim.Body.Bytes(), &verbatimRes); err != nil {
+		t.Fatal(err)
+	}
+	if verbatimRes.Source != "verbatim" || verbatimRes.DesignRequest || verbatimRes.Kind != "single" {
+		t.Fatalf("expected verbatim bypass without design request, got %+v", verbatimRes)
+	}
+	if len(verbatimRes.Items) != 1 || verbatimRes.Items[0].Subject != plainText {
+		t.Fatalf("expected verbatim subject %q, got %+v", plainText, verbatimRes.Items)
+	}
+	if relayHits.Load() != 0 {
+		t.Fatalf("expected 0 LLM calls on locked-style verbatim pass-through, got %d", relayHits.Load())
+	}
+
+	// 2. Plain input + no style selected -> LLM may pick style/colors, but subject stays strictly verbatim (#234).
+	rrNoStyle := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":  "云中雀",
+		"modelRef": "verbatimrelay:gpt-4o-mini",
+		"selected": map[string]any{},
+	})
+	if rrNoStyle.Code != 200 {
+		t.Fatalf("no-style chat-plan status=%d body=%s", rrNoStyle.Code, rrNoStyle.Body.String())
+	}
+	var noStyleRes chatPlanResponse
+	if err := json.Unmarshal(rrNoStyle.Body.Bytes(), &noStyleRes); err != nil {
+		t.Fatal(err)
+	}
+	if noStyleRes.DesignRequest {
+		t.Fatalf("expected DesignRequest=false for plain input, got true")
+	}
+	if len(noStyleRes.Items) != 1 || noStyleRes.Items[0].Subject != "云中雀" || noStyleRes.Items[0].DisplayCopy != "" {
+		t.Fatalf("expected subject pinned verbatim to 云中雀, got %+v", noStyleRes.Items)
+	}
+	if relayHits.Load() != 1 {
+		t.Fatalf("expected 1 LLM call to pick style, got %d", relayHits.Load())
+	}
+
+	// 3. Explicit design request -> DesignRequest=true, LLM refines theme ONLY and system prompt forbids scene design (#234).
+	rrDesign := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":  "帮我细化一下主题：秋日独立咖啡馆",
+		"modelRef": "verbatimrelay:gpt-4o-mini",
+		"selected": map[string]any{"style1": "FA-001"},
+	})
+	if rrDesign.Code != 200 {
+		t.Fatalf("design chat-plan status=%d body=%s", rrDesign.Code, rrDesign.Body.String())
+	}
+	var designRes chatPlanResponse
+	if err := json.Unmarshal(rrDesign.Body.Bytes(), &designRes); err != nil {
+		t.Fatal(err)
+	}
+	if !designRes.DesignRequest {
+		t.Fatalf("expected DesignRequest=true for explicit design request")
+	}
+	if !strings.Contains(lastSystemPrompt, "不要在提示词里设计画面") || !strings.Contains(lastSystemPrompt, "生图模型的事情") {
+		t.Fatalf("expected system prompt to forbid visual scene design, got:\n%s", lastSystemPrompt)
+	}
+
+	// 4. Offline expandTheme returns trimmed theme verbatim instead of injecting boilerplate scene layout (#234).
+	srvOffline, _ := setupTestServer(t, "http://127.0.0.1:1")
+	rrExpand := doReq(t, srvOffline.Handler(), srvOffline.Token, "POST", "/api/prompt/expand", map[string]any{
+		"theme": "  雨后青石板小巷  ",
+	})
+	if rrExpand.Code != 200 {
+		t.Fatalf("expand status=%d body=%s", rrExpand.Code, rrExpand.Body.String())
+	}
+	var expandRes struct {
+		Theme  string `json:"theme"`
+		Source string `json:"source"`
+	}
+	if err := json.Unmarshal(rrExpand.Body.Bytes(), &expandRes); err != nil {
+		t.Fatal(err)
+	}
+	if expandRes.Theme != "雨后青石板小巷" || expandRes.Source != "local" {
+		t.Fatalf("expected verbatim local fallback theme without scene boilerplate, got %+v", expandRes)
+	}
+}

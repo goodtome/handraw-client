@@ -173,7 +173,7 @@ func (s *Server) expandTheme(w http.ResponseWriter, r *http.Request) (any, error
 		return nil, err
 	}
 	expandWithHarness := func() (string, error) {
-		sys := "你是手绘插画画面构思助手。将用户简短主题扩写成丰富、具体、有画面感的中文场景描述（不超过 120 字），只补充主体动作、环境氛围、视角细节，不要指定画风或色彩术语。"
+		sys := "你是手绘风主题策划助手。把用户的简短输入细化为更清晰、具体的中文主题与核心要点（不超过 120 字）。只细化主题本身，严禁设计画面、构图、镜头视角、光影、人物动作、道具摆设或画风，把画面设计完全交给生图模型。"
 		res, err := s.callHarnessText(r.Context(), route, []providers.ChatMessage{
 			{Role: "system", Content: sys},
 			{Role: "user", Content: body.Theme},
@@ -187,7 +187,7 @@ func (s *Server) expandTheme(w http.ResponseWriter, r *http.Request) (any, error
 		return strings.TrimSpace(res.Text), nil
 	}
 	expandWithProvider := func(tp settings.Provider, model string) (string, error) {
-		sys := "你是手绘插画画面构思助手。将用户简短主题扩写成丰富、具体、有画面感的中文场景描述（不超过 120 字），只补充主体动作、环境氛围、视角细节，不要指定画风或色彩术语。"
+		sys := "你是手绘风主题策划助手。把用户的简短输入细化为更清晰、具体的中文主题与核心要点（不超过 120 字）。只细化主题本身，严禁设计画面、构图、镜头视角、光影、人物动作、道具摆设或画风，把画面设计完全交给生图模型。"
 		reply, err := providers.Chat(r.Context(), tp, model, []providers.ChatMessage{
 			{Role: "system", Content: sys},
 			{Role: "user", Content: body.Theme},
@@ -256,9 +256,9 @@ func (s *Server) expandTheme(w http.ResponseWriter, r *http.Request) (any, error
 				return map[string]any{"theme": txt, "source": "provider"}, nil
 			}
 		}
-		// Deterministic fallback enrichment when no text model is available.
+		// Preserve user theme verbatim when no text model is available (#234: never invent visual scene details).
 		return map[string]any{
-			"theme":  strings.TrimSpace(body.Theme) + "，前景主体鲜明生动，中景有生活气息的小细节，背景柔和透气形成层次感",
+			"theme":  strings.TrimSpace(body.Theme),
 			"source": "local",
 		}, nil
 	}

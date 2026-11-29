@@ -37,10 +37,11 @@ type chatPlanSelected struct {
 }
 
 type chatPlanRequest struct {
-	Message  string           `json:"message"`
-	History  []chatPlanTurn   `json:"history"`
-	Selected chatPlanSelected `json:"selected"`
-	ModelRef string           `json:"modelRef"`
+	Message       string           `json:"message"`
+	History       []chatPlanTurn   `json:"history"`
+	Selected      chatPlanSelected `json:"selected"`
+	ModelRef      string           `json:"modelRef"`
+	DesignRequest bool             `json:"designRequest,omitempty"`
 }
 
 type chatPlanCommon struct {
@@ -71,13 +72,44 @@ type chatPlanItem struct {
 }
 
 type chatPlanResponse struct {
-	OK          bool           `json:"ok"`
-	Source      string         `json:"source"`
-	StyleLocked bool           `json:"styleLocked"`
-	Kind        string         `json:"kind"` // single | multi
-	Reply       string         `json:"reply"`
-	Common      chatPlanCommon `json:"common"`
-	Items       []chatPlanItem `json:"items"`
+	OK            bool           `json:"ok"`
+	Source        string         `json:"source"`
+	DesignRequest bool           `json:"designRequest"`
+	StyleLocked   bool           `json:"styleLocked"`
+	Kind          string         `json:"kind"` // single | multi
+	Reply         string         `json:"reply"`
+	Common        chatPlanCommon `json:"common"`
+	Items         []chatPlanItem `json:"items"`
+}
+
+var (
+	reDesignRequest = regexp.MustCompile(`(?i)帮我设计|设计一下|设计[一个套组份张幅]|设计海报|帮我规划|规划一下|规划[一个套组份张幅]|帮我策划|策划一下|帮我细化|细化一下|细化主题|帮我扩写|扩写一下|帮我提炼|提炼一下|帮我优化|优化一下|帮我改|重新设计|重新规划|帮我想|帮我写|帮我配|帮我选|你帮我|推荐画风|推荐配色|推荐图型|出个方案|出方案|出一套|出一组|来一套|来一组|做一套|做一组|做海报|出海报|海报提示词|拆成|拆分|分镜|套图|系列|九宫格|多张|对比图|步骤图|流程图|信息图|教程图|封面\s*\+|分别画|\b(?:design|plan|refine|expand|brainstorm|redesign|recommend\s+style|poster\s+prompt|series\s+of)\b`)
+	rePosterRequest = regexp.MustCompile(`(?i)请帮我出海报提示词|海报提示词|海报模式|\bposter\b|(?:出|做|画|设计|生成|写|来)[^，。；\n]{0,14}海报`)
+	reMultiTurnEdit = regexp.MustCompile(`改[成动为一下]?|换[成个一下]?|调整|去掉|加上|增加|减少|删掉|删除|保留|简化|丰富|细化|补充|第[一二三四五六七八九十\d]+张|上一[轮张]|刚才|重新|再.{0,6}(?:一点|些|丰富|精简|细化|换|改)`)
+)
+
+// hasDesignRequest reports whether the user explicitly asked to design, plan,
+// refine, split into a series, or edit a prior plan (#234, handraw-web#638).
+// When false, the user's raw text MUST be placed verbatim into the theme field
+// without LLM parsing or rewriting.
+func hasDesignRequest(msg string, history []chatPlanTurn, explicit bool) bool {
+	if explicit {
+		return true
+	}
+	text := strings.TrimSpace(msg)
+	if text == "" {
+		return false
+	}
+	if rePosterRequest.MatchString(text) || reDesignRequest.MatchString(text) {
+		return true
+	}
+	if cnt, _ := detectMultiIntent(text); cnt >= 2 {
+		return true
+	}
+	if len(history) > 0 && reMultiTurnEdit.MatchString(text) {
+		return true
+	}
+	return false
 }
 
 func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -94,6 +126,30 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		return nil, bad("请先输入想画的内容或修改意见")
 	}
 	body.Selected = normalizeChatSelected(body.Selected)
+	designRequested := hasDesignRequest(body.Message, body.History, body.DesignRequest)
+	snap := s.communityCatalog(r.Context(), false)
+
+	// Fast-path (#234, handraw-web#638): when user made NO design request and already
+	// selected a style, bypass LLM completely and keep user text verbatim in theme/subject.
+	if !designRequested && body.Selected.Style1 != "" {
+		resp := &chatPlanResponse{
+			OK:            true,
+			Source:        "verbatim",
+			DesignRequest: false,
+			Kind:          "single",
+			Reply:         "已原样保留你的输入文字作为主题，直接按所选画风配方生成。",
+			Items: []chatPlanItem{{
+				Index:   1,
+				Title:   firstStr(firstNRunes(body.Message, 14), "主题创作"),
+				Subject: body.Message,
+				Layout:  body.Selected.Layout,
+				Ratio:   body.Selected.Ratio,
+			}},
+		}
+		finalizeChatPlanWithOverrides(resp, p, snap, body.Selected, body.Message)
+		return resp, nil
+	}
+
 	route, err := resolveAIRouteForScene("text", "studioPlan", body.ModelRef)
 	if err != nil {
 		return nil, err
@@ -114,8 +170,9 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			hist = append(hist, map[string]string{"role": role, "content": content})
 		}
 		req := map[string]any{
-			"message": body.Message,
-			"history": hist,
+			"message":       body.Message,
+			"history":       hist,
+			"designRequest": designRequested,
 			"selected": map[string]any{
 				"style1":        body.Selected.Style1,
 				"style2":        body.Selected.Style2,
@@ -177,14 +234,12 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		resp := &chatPlanResponse{
 			OK:     true,
 			Source: "site",
-			Reply:  fmt.Sprintf("已规划 %d 张系列画面方案，你可以直接生成或微调单张内容。", len(items)),
+			Reply:  fmt.Sprintf("已规划 %d 张系列主题方案，你可以直接生成或微调单张内容。", len(items)),
 			Items:  items,
 		}
 		finalizeChatPlan(resp, p, body.Selected, body.Message)
 		return resp, nil
 	}
-
-	snap := s.communityCatalog(r.Context(), false)
 
 	planWithProvider := func(tp settings.Provider, model string) (*chatPlanResponse, error) {
 		msgs := buildChatPlanMessages(p, snap, body)
@@ -195,7 +250,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		raw := json.RawMessage(extractJSON(reply))
 		resp, err := parseAndNormalizeChatPlan(raw, p, body.Selected, "provider")
 		if err != nil {
-			return nil, bad("自定义文本模型返回的画面规划无法解析")
+			return nil, bad("自定义文本模型返回的主题规划无法解析")
 		}
 		return resp, nil
 	}
@@ -209,7 +264,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		raw := json.RawMessage(extractJSON(res.Text))
 		resp, err := parseAndNormalizeChatPlan(raw, p, body.Selected, "harness")
 		if err != nil {
-			return nil, bad("本地 Harness 返回的画面规划无法解析")
+			return nil, bad("本地 Harness 返回的主题规划无法解析")
 		}
 		return resp, nil
 	}
@@ -217,6 +272,19 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	applyOverrides := func(res *chatPlanResponse, err error) (*chatPlanResponse, error) {
 		if err != nil || res == nil {
 			return res, err
+		}
+		res.DesignRequest = designRequested
+		// Hard guarantee (#234): if user made NO design request, keep their exact text verbatim.
+		if !designRequested && len(res.Items) > 0 {
+			first := res.Items[0]
+			first.Index = 1
+			first.Subject = body.Message
+			first.DisplayCopy = ""
+			if strings.TrimSpace(first.Title) == "" {
+				first.Title = firstStr(firstNRunes(body.Message, 14), "主题创作")
+			}
+			res.Items = []chatPlanItem{first}
+			res.Kind = "single"
 		}
 		finalizeChatPlanWithOverrides(res, p, snap, body.Selected, body.Message)
 		return res, nil
@@ -315,6 +383,7 @@ func normalizeChatRatio(r, fallback string) string {
 }
 
 func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest) []providers.ChatMessage {
+	designRequested := hasDesignRequest(body.Message, body.History, body.DesignRequest)
 	overridden := map[string]bool{}
 	snapByCode := map[string]resources.Style{}
 	for _, st := range snap.Styles {
@@ -365,15 +434,21 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 		colorCatalog = append(colorCatalog, fmt.Sprintf("%s(%s)", c.ID, c.NameZh))
 	}
 
-	sys := fmt.Sprintf(`你是「手绘风」视觉设计规划助手。根据用户的创作描述，自动判断应该输出单张图还是多张图（最多 12 张），并给出统一的画风/配色/比例与每张图的画面描述。
-严格规则：
-1. 若用户描述包含明确张数（如“出4张”“一套”“九宫格”“封面+3张”“系列”）或多行分条清单，则输出多张 items（2~12 张）；否则输出 1 张。
-2. 若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；未指定时再从可选目录推荐最匹配的编号。
-3. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为创作参考，未填写时不要输出或编造这些字段。
-4. 只返回严格 JSON，不要包含 Markdown 代码块或多余解释，结构如下：
+	verbatimRule := ""
+	if !designRequested {
+		verbatimRule = "\n【本次用户未提出设计请求】请勿解析、改写或扩写用户文字：只匹配合适的 style1/colors，kind 必须为 \"single\"，items[0].subject 必须原原本本等于用户原话。"
+	}
+	sys := fmt.Sprintf(`你是「手绘风」主题策划与配方搭配助手。
+核心铁律（必须严格遵守）：
+1. 不要在提示词里设计画面！画面设计（构图、镜头视角、光影布局、人物动作姿态、道具摆设、前景中景背景细节）完全是生图模型的事情。
+2. 若用户没有提出设计请求，不要解析或改写用户输入的文字，直接把用户原话原原本本放入 items[0].subject；若用户提出了设计请求（如设计、规划、细化、拆套图、做海报、修改方案），只细化用户的主题与核心内容要点，绝对不要替生图模型设计画面。
+3. 若用户描述包含明确张数（如“出4张”“一套”“九宫格”“封面+3张”“系列”）或带序号清单，则输出多张 items（2~12 张）；否则输出 1 张。
+4. 若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；未指定时再从可选目录推荐最匹配的编号。
+5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s
+6. 只返回严格 JSON，不要包含 Markdown 代码块或多余解释，结构如下：
 {
   "kind": "single" | "multi",
-  "reply": "简短中文设计说明（1-2 句）",
+  "reply": "简短中文说明（1-2 句）",
   "common": {
     "style1": "画风编号",
     "style2": "可选第二画风编号或空字符串",
@@ -385,8 +460,8 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
     {
       "index": 1,
       "title": "短标题（12字内）",
-      "subject": "具体生动的中文画面主体与场景描述（不含画面文字字段）",
-      "displayCopy": "图文/海报模式下画面内显示的简短文案，纯图模式留空",
+      "subject": "原样主题或细化后的纯主题要点（严禁设计画面、构图、镜头或光影细节，不含画面文字字段）",
+      "displayCopy": "仅用户明确要求必现文字时填写，纯图模式留空",
       "layout": "可选图型编号或空字符串",
       "ratio": "3:4"
     }
@@ -395,6 +470,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 可选画风示例：%s
 可选图型示例：%s
 可选主题色示例：%s`,
+		verbatimRule,
 		strings.Join(styleCatalog, "、"),
 		strings.Join(layoutCatalog, "、"),
 		strings.Join(colorCatalog, "、"),
@@ -737,13 +813,23 @@ func detectMultiIntent(msg string) (int, []string) {
 	}
 	rawLines := strings.Split(msg, "\n")
 	var cleanLines []string
+	allPrefixed := true
 	for _, ln := range rawLines {
-		t := strings.TrimSpace(reListPrefix.ReplaceAllString(strings.TrimSpace(ln), ""))
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" {
+			continue
+		}
+		if !reListPrefix.MatchString(trimmed) {
+			allPrefixed = false
+		}
+		t := strings.TrimSpace(reListPrefix.ReplaceAllString(trimmed, ""))
 		if t != "" {
 			cleanLines = append(cleanLines, t)
 		}
 	}
-	if len(cleanLines) >= 2 {
+	// Only treat multi-line input as a multi-image list when every line has an
+	// explicit list prefix (1./2./-/第1张); plain multi-line prose stays a single verbatim theme (#234).
+	if allPrefixed && len(cleanLines) >= 2 {
 		if len(cleanLines) > 12 {
 			cleanLines = cleanLines[:12]
 		}
@@ -816,15 +902,15 @@ func buildLocalChatPlan(p *resources.Pack, msg string, sel chatPlanSelected) *ch
 		}
 	} else {
 		beats := []string{
-			"开篇主画面 · 氛围建立与核心主体特写",
-			"日常展开 · 互动细节与生活质感",
-			"重点特写 · 核心道具与层次光影",
-			"收束定格 · 温暖余韵与完整场景",
-			"延伸视角 · 换角度呈现细节故事",
-			"轻松片刻 · 趣味互动小插曲",
-			"静物摆拍 · 精选物件与手绘注解",
-			"场景远景 · 整体空间与情绪留白",
-			"尾声彩蛋 · 呼应开篇的治愈瞬间",
+			"主题引入",
+			"核心要点",
+			"细节展开",
+			"总结收束",
+			"延伸视角",
+			"补充案例",
+			"关键对比",
+			"实践建议",
+			"尾声呼应",
 		}
 		for i := 0; i < cnt; i++ {
 			beat := beats[i%len(beats)]

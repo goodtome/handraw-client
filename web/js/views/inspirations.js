@@ -288,8 +288,39 @@ export async function renderInspirations(root, ctx, params = {}) {
     label: "自动发布",
   });
 
+  const syncPublishedBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "将本地所有已发布灵感的最新提示词、标题与标签批量同步更新到官网",
+    onClick: async () => {
+      if (syncPublishedBtn.disabled) return;
+      syncPublishedBtn.disabled = true;
+      const orig = syncPublishedBtn.textContent;
+      syncPublishedBtn.textContent = "☁ 同步线上中…";
+      try {
+        const res = await api("POST", "/api/inspirations/sync-published", {});
+        const total = Number(res?.total || 0);
+        const synced = Number(res?.synced || 0);
+        const failed = Number(res?.failed || 0);
+        if (total === 0) {
+          toast("本地暂无已发布的灵感需要同步");
+        } else if (failed === 0) {
+          toast(`✓ 已将 ${synced} 条已发布灵感的最新提示词同步到线上！`);
+        } else {
+          toast(`已同步 ${synced}/${total} 条，${failed} 条失败（请确认官网已更新到最新版接口）`);
+        }
+      } catch (err) {
+        toast(err?.message || "同步失败，请先登录手绘风账号");
+      } finally {
+        syncPublishedBtn.disabled = false;
+        syncPublishedBtn.textContent = orig;
+      }
+    },
+  }, "☁ 同步已发布");
+
   const headerActions = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
     inspAutoToggle.el,
+    syncPublishedBtn,
     el("button", {
       type: "button",
       class: "btn btn-sm",

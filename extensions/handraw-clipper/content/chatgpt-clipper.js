@@ -1997,6 +1997,10 @@
       font-size: 12.5px;
       color: #5C544B;
     }
+    .foot-summary.is-ok {
+      color: #286E49;
+      font-weight: 600;
+    }
     .progress-track {
       height: 6px;
       border-radius: 999px;
@@ -2342,17 +2346,31 @@
     let groupCount = 0;
     let imageEntries = 0;
     let promptOnlyEntries = 0;
+    let importedEntries = 0;
+    let unimportedGroups = 0;
     for (const g of groups) {
-      if (!g.checked) continue;
       if (g.kind === "image_group") {
-        const checkedImgs = g.images.filter((im) => im.checked);
-        if (checkedImgs.length > 0) {
-          groupCount++;
-          imageEntries += checkedImgs.length;
+        const imgs = g.images || [];
+        importedEntries += imgs.filter((im) => im.imported).length;
+        if (imgs.some((im) => !im.imported)) {
+          unimportedGroups++;
         }
-      } else if (cleanText(g.prompt)) {
-        groupCount++;
-        promptOnlyEntries++;
+        if (!g.checked) continue;
+        const pendingImgs = imgs.filter((im) => im.checked && !im.imported);
+        if (pendingImgs.length > 0) {
+          groupCount++;
+          imageEntries += pendingImgs.length;
+        }
+      } else {
+        if (g.imported) {
+          importedEntries++;
+          continue;
+        }
+        unimportedGroups++;
+        if (g.checked && cleanText(g.prompt)) {
+          groupCount++;
+          promptOnlyEntries++;
+        }
       }
     }
     return {
@@ -2360,25 +2378,44 @@
       imageEntries,
       promptOnlyEntries,
       totalEntries: imageEntries + promptOnlyEntries,
+      importedEntries,
+      unimportedGroups,
     };
   }
 
   function updateFooterSummary() {
     if (!summaryEl || !importBtn) return;
     const stats = countSelectedEntries();
-    if (stats.totalEntries === 0) {
-      summaryEl.textContent = "请至少勾选 1 组图片或提示词";
-      importBtn.disabled = true;
-      importBtn.textContent = "📌 批量录入灵感库 (0)";
-    } else {
+    const failedCount = state.groups.filter((g) => g.status === "error").length;
+
+    if (stats.totalEntries > 0) {
+      summaryEl.classList.remove("is-ok");
       const parts = [];
       if (stats.imageEntries > 0) parts.push(`${stats.imageEntries} 张图片`);
       if (stats.promptOnlyEntries > 0) parts.push(`${stats.promptOnlyEntries} 条纯提示词`);
-      summaryEl.textContent = `已选 ${stats.groupCount} 组（${parts.join(" + ")}），共将录入 ${stats.totalEntries} 条灵感`;
+      const skippedHint = stats.importedEntries > 0 ? `（已入库 ${stats.importedEntries} 条将自动跳过）` : "";
+      summaryEl.textContent = `已选 ${stats.groupCount} 组（${parts.join(" + ")}），共将录入 ${stats.totalEntries} 条灵感${skippedHint}`;
       importBtn.disabled = state.importing;
       importBtn.textContent = state.importing ? "正在录入…" : `📌 批量录入灵感库 (${stats.totalEntries})`;
+    } else if (stats.importedEntries > 0) {
+      if (failedCount > 0) {
+        summaryEl.classList.remove("is-ok");
+        summaryEl.textContent = `已成功收录 ${stats.importedEntries} 条，${failedCount} 条失败（可点右侧「重试失败项」）`;
+      } else {
+        summaryEl.classList.add("is-ok");
+        summaryEl.textContent = stats.unimportedGroups > 0
+          ? `✓ 已成功收录 ${stats.importedEntries} 条灵感到手绘风 · 可继续勾选其他未收录项`
+          : `✓ 已成功收录 ${stats.importedEntries} 条灵感到手绘风`;
+      }
+      importBtn.disabled = true;
+      importBtn.textContent = `✓ 已收录 (${stats.importedEntries})`;
+    } else {
+      summaryEl.classList.remove("is-ok");
+      summaryEl.textContent = "请至少勾选 1 组图片或提示词";
+      importBtn.disabled = true;
+      importBtn.textContent = "📌 批量录入灵感库 (0)";
     }
-    const failedCount = state.groups.filter((g) => g.status === "error").length;
+
     if (retryBtn) {
       retryBtn.hidden = failedCount === 0 || state.importing;
       retryBtn.textContent = `重试失败项 (${failedCount})`;
@@ -2421,6 +2458,12 @@
       grpChk.setAttribute("aria-label", `勾选组：${g.title}`);
       grpChk.addEventListener("change", () => {
         g.checked = grpChk.checked;
+        if (g.checked && g.status === "done") {
+          g.imported = false;
+          g.status = "idle";
+          g.statusText = "";
+          g.images.forEach((im) => { im.imported = false; });
+        }
         if (g.kind === "image_group") {
           const hasAny = g.images.some((im) => im.checked);
           if (g.checked && !hasAny) {
@@ -2497,6 +2540,13 @@
           const toggleImg = (nextChecked) => {
             if (state.importing) return;
             im.checked = nextChecked;
+            if (nextChecked && im.imported) {
+              im.imported = false;
+              if (g.status === "done") {
+                g.status = "idle";
+                g.statusText = "";
+              }
+            }
             g.checked = g.images.some((x) => x.checked);
             renderGroupList();
             updateFooterSummary();
@@ -2561,6 +2611,12 @@
       ta.addEventListener("input", () => {
         g.prompt = ta.value;
         g.userEdited = true;
+        if (g.status === "done") {
+          g.imported = false;
+          g.images.forEach((im) => { im.imported = false; });
+          g.status = "idle";
+          g.statusText = "";
+        }
         updateFooterSummary();
       });
 
@@ -2648,8 +2704,8 @@
     const targetGroups = state.groups.filter((g) => {
       if (!g.checked) return false;
       if (onlyFailed && g.status !== "error") return false;
-      if (g.kind === "image_group") return g.images.some((im) => im.checked);
-      return Boolean(cleanText(g.prompt));
+      if (g.kind === "image_group") return g.images.some((im) => im.checked && !im.imported);
+      return !g.imported && Boolean(cleanText(g.prompt));
     });
     if (!targetGroups.length) return;
 
@@ -2657,7 +2713,7 @@
     const tasks = [];
     for (const g of targetGroups) {
       if (g.kind === "image_group") {
-        const imgs = g.images.filter((im) => im.checked);
+        const imgs = g.images.filter((im) => im.checked && !im.imported);
         imgs.forEach((im, idx) => {
           tasks.push({ group: g, img: im, imgIndex: idx, imgTotal: imgs.length });
         });
@@ -2719,6 +2775,11 @@
         if (res?.ok) {
           okCount++;
           gs.ok++;
+          if (img) {
+            img.imported = true;
+          } else {
+            group.imported = true;
+          }
         } else {
           failCount++;
           gs.fail++;
@@ -2734,15 +2795,18 @@
         progressBarEl.style.width = `${Math.round(((i + 1) / tasks.length) * 100)}%`;
       }
 
-      // Finalize group pill once all tasks for this group have finished
+      // Finalize group pill once all tasks for this group have finished.
+      // Keep the user's checkboxes checked (#227); imported items are tracked via `imported`
+      // so they won't be duplicated on subsequent imports and footer shows success instead of "请至少勾选".
       const doneForGroup = gs.ok + gs.fail;
       const expectedForGroup = imgTotal > 0 ? imgTotal : 1;
       if (doneForGroup >= expectedForGroup) {
         if (gs.fail === 0) {
           group.status = "done";
-          group.statusText = expectedForGroup > 1 ? `✓ 已入库 ${gs.ok} 张` : "✓ 已入库";
-          group.checked = false;
-          group.images.forEach((im) => { im.checked = false; });
+          const totalDone = group.kind === "image_group"
+            ? group.images.filter((im) => im.imported).length
+            : 1;
+          group.statusText = totalDone > 1 ? `✓ 已入库 ${totalDone} 张` : "✓ 已入库";
         } else if (gs.ok > 0) {
           group.status = "error";
           group.statusText = `成功 ${gs.ok} / 失败 ${gs.fail}`;

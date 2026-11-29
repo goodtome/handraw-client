@@ -11758,3 +11758,101 @@ html.no-popover .autoshare-popover.is-popover-open {
     transition: none;
   }
 }
+
+/* ---------- Inspiration Vault & Plaza Pagination (#224) ---------- */
+.insp-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 16px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.insp-pager-summary {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.insp-pager-pages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.insp-pager-btn {
+  min-width: 32px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.insp-pager-btn:hover:not(:disabled):not(.is-active) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.insp-pager-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fffdf9;
+  cursor: default;
+}
+.insp-pager-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.insp-pager-nav-btn {
+  padding: 0 11px;
+}
+.insp-pager-ellipsis {
+  padding: 0 4px;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  user-select: none;
+}
+.insp-pager-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.insp-pager-size {
+  width: auto;
+  min-width: 92px;
+  height: 30px;
+  padding: 0 26px 0 9px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.insp-pager-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.insp-pager-jump-input {
+  width: 54px;
+  height: 30px;
+  padding: 0 7px;
+  font-size: 12px;
+  text-align: center;
+  border-radius: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .insp-pager-btn {
+    transition: none;
+  }
+}

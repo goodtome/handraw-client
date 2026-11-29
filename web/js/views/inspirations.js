@@ -17,6 +17,151 @@ const SOURCE_LABELS = {
 
 const UNGROUPED_FOLDER = "__ungrouped__";
 const FOLDER_PRESET_SUGGESTIONS = ["小红书封面", "公众号配图", "电商主图", "品牌提案", "待出图参考", "配色灵感"];
+const PAGE_SIZE_OPTIONS = [24, 48, 96];
+const PAGE_SIZE_STORAGE_KEY = "handraw_insp_page_size";
+
+function loadSavedPageSize() {
+  try {
+    const raw = Number(localStorage.getItem(PAGE_SIZE_STORAGE_KEY) || 0);
+    if (PAGE_SIZE_OPTIONS.includes(raw)) return raw;
+  } catch {}
+  return 24;
+}
+
+function savePageSize(size) {
+  try {
+    localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(size));
+  } catch {}
+}
+
+function scrollInspirationsTop() {
+  const main = document.getElementById("main");
+  if (!main) return;
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  try {
+    main.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+  } catch {
+    main.scrollTop = 0;
+  }
+}
+
+function computePageNumbers(current, totalPages) {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  const left = Math.max(2, current - 1);
+  const right = Math.min(totalPages - 1, current + 1);
+  if (left > 2) pages.push("…");
+  for (let p = left; p <= right; p++) pages.push(p);
+  if (right < totalPages - 1) pages.push("…");
+  pages.push(totalPages);
+  return pages;
+}
+
+function buildPaginationBar({ page, pageSize, total, onPageChange, onPageSizeChange }) {
+  const totalCount = Math.max(0, Number(total || 0));
+  if (totalCount === 0) return null;
+  const size = PAGE_SIZE_OPTIONS.includes(Number(pageSize)) ? Number(pageSize) : 24;
+  const totalPages = Math.max(1, Math.ceil(totalCount / size));
+  const cur = Math.min(Math.max(1, Number(page || 1)), totalPages);
+
+  const goPage = (next) => {
+    const target = Math.min(Math.max(1, Number(next || 1)), totalPages);
+    if (target === cur) return;
+    onPageChange(target);
+    scrollInspirationsTop();
+  };
+
+  const navBtns = [];
+  navBtns.push(el("button", {
+    type: "button",
+    class: "insp-pager-btn insp-pager-nav-btn",
+    dataset: { role: "pager-prev" },
+    disabled: cur <= 1,
+    onClick: () => goPage(cur - 1),
+  }, "‹ 上一页"));
+
+  computePageNumbers(cur, totalPages).forEach((p) => {
+    if (p === "…") {
+      navBtns.push(el("span", { class: "insp-pager-ellipsis", "aria-hidden": "true" }, "…"));
+      return;
+    }
+    const isCur = p === cur;
+    navBtns.push(el("button", {
+      type: "button",
+      class: "insp-pager-btn" + (isCur ? " is-active" : ""),
+      dataset: { page: String(p) },
+      "aria-current": isCur ? "page" : undefined,
+      onClick: () => goPage(p),
+    }, String(p)));
+  });
+
+  navBtns.push(el("button", {
+    type: "button",
+    class: "insp-pager-btn insp-pager-nav-btn",
+    dataset: { role: "pager-next" },
+    disabled: cur >= totalPages,
+    onClick: () => goPage(cur + 1),
+  }, "下一页 ›"));
+
+  const sizeSel = el("select", {
+    class: "select insp-pager-size",
+    "aria-label": "每页显示条数",
+    dataset: { role: "pager-size" },
+    onChange: () => {
+      const nextSize = Number(sizeSel.value);
+      if (PAGE_SIZE_OPTIONS.includes(nextSize) && nextSize !== size) {
+        savePageSize(nextSize);
+        onPageSizeChange(nextSize);
+        scrollInspirationsTop();
+      }
+    },
+  }, ...PAGE_SIZE_OPTIONS.map((n) => el("option", { value: String(n), selected: n === size }, `${n} 条/页`)));
+
+  let jumpForm = null;
+  if (totalPages > 5) {
+    const jumpIn = el("input", {
+      type: "number",
+      class: "input insp-pager-jump-input",
+      min: "1",
+      max: String(totalPages),
+      placeholder: String(cur),
+      "aria-label": "跳转到指定页码",
+      dataset: { role: "pager-jump-input" },
+    });
+    jumpForm = el("form", {
+      class: "insp-pager-jump",
+      onSubmit: (ev) => {
+        ev.preventDefault();
+        const val = parseInt(jumpIn.value, 10);
+        if (!Number.isNaN(val)) {
+          goPage(val);
+        }
+      },
+    },
+      el("span", { class: "muted" }, "跳至"),
+      jumpIn,
+      el("span", { class: "muted" }, "页"),
+      el("button", { type: "submit", class: "btn btn-sm" }, "跳转")
+    );
+  }
+
+  return el("nav", {
+    class: "card insp-pager",
+    "aria-label": "灵感库分页",
+    dataset: { role: "insp-pager", page: String(cur), totalPages: String(totalPages) },
+  },
+    el("div", { class: "insp-pager-summary", dataset: { role: "pager-summary" } },
+      `共 ${totalCount} 条 · 第 ${cur} / ${totalPages} 页`
+    ),
+    totalPages > 1 ? el("div", { class: "insp-pager-pages" }, ...navBtns) : null,
+    el("div", { class: "insp-pager-controls" },
+      sizeSel,
+      jumpForm
+    )
+  );
+}
 
 const viewState = {
   tab: "vault", // vault | plaza | earnings
@@ -24,8 +169,11 @@ const viewState = {
   q: "",
   folder: "", // "" = all | "__ungrouped__" | custom folder name
   tags: [], // multi-select tag intersection filter
+  vaultPage: 1,
   plazaFilter: "all:latest", // all:latest | all:popular | unlocked:latest | mine:latest
   plazaQ: "",
+  plazaPage: 1,
+  pageSize: loadSavedPageSize(),
   batchMode: false,
   selectedIds: new Set(),
   batchPublishing: false,
@@ -1916,6 +2064,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
 
   const hasSelectedTag = (tag) => viewState.tags.some((t) => t.toLowerCase() === String(tag).toLowerCase());
   const toggleSelectedTag = (tag) => {
+    viewState.vaultPage = 1;
     if (hasSelectedTag(tag)) {
       viewState.tags = viewState.tags.filter((t) => t.toLowerCase() !== String(tag).toLowerCase());
     } else {
@@ -2044,6 +2193,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
   const gridWrap = el("div");
 
   let currentItems = [];
+  let currentPageItems = [];
   let latestRes = { clipToken: "", clipEndpoint: "", folders: [] };
   const cardRefs = new Map();
 
@@ -2052,6 +2202,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     clearTimeout(debounce);
     debounce = setTimeout(() => {
       viewState.q = searchIn.value.trim();
+      viewState.vaultPage = 1;
       loadVault();
     }, 180);
   });
@@ -2232,6 +2383,15 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
           syncBatchUI();
         },
       }, `全选未分享 (${unpubEligible.length})`),
+      currentPageItems.length > 0 && currentPageItems.length < currentItems.length ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        dataset: { role: "batch-select-page" },
+        onClick: () => {
+          currentPageItems.forEach((it) => viewState.selectedIds.add(it.id));
+          syncBatchUI();
+        },
+      }, `全选本页 (${currentPageItems.length})`) : null,
       el("button", {
         type: "button",
         class: "btn btn-sm",
@@ -2278,10 +2438,16 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
 
   function renderVaultGrid(items) {
     currentItems = Array.isArray(items) ? items : [];
+    const totalPages = Math.max(1, Math.ceil(currentItems.length / viewState.pageSize));
+    if (viewState.vaultPage > totalPages) viewState.vaultPage = totalPages;
+    if (viewState.vaultPage < 1) viewState.vaultPage = 1;
+    const startIdx = (viewState.vaultPage - 1) * viewState.pageSize;
+    currentPageItems = currentItems.slice(startIdx, startIdx + viewState.pageSize);
     cardRefs.clear();
     clear(gridWrap);
 
     if (!currentItems.length) {
+      currentPageItems = [];
       if (viewState.batchMode) {
         viewState.batchMode = false;
         viewState.selectedIds.clear();
@@ -2370,7 +2536,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     }
 
     const inBatch = viewState.batchMode;
-    const cards = currentItems.map((item) => {
+    const cards = currentPageItems.map((item) => {
       const imgSrc = item.imagePath ? localImg(item.imagePath) : (item.imageUrl ? remoteThumb(item.imageUrl, 480) : "");
       const excerpt = (item.promptZh || item.prompt || item.rawText || "").replace(/\s+/g, " ").trim().slice(0, 88);
       const elig = getShareEligibility(item);
@@ -2537,6 +2703,21 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     });
 
     gridWrap.appendChild(masonry({ class: "insp-grid" + (inBatch ? " is-batch-mode" : "") }, cards));
+    const pager = buildPaginationBar({
+      page: viewState.vaultPage,
+      pageSize: viewState.pageSize,
+      total: currentItems.length,
+      onPageChange: (nextPage) => {
+        viewState.vaultPage = nextPage;
+        renderVaultGrid(currentItems);
+      },
+      onPageSizeChange: (nextSize) => {
+        viewState.pageSize = nextSize;
+        viewState.vaultPage = 1;
+        renderVaultGrid(currentItems);
+      },
+    });
+    if (pager) gridWrap.appendChild(pager);
     syncBatchUI();
   }
 
@@ -2607,6 +2788,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
           class: "insp-cat-pill" + (active ? " is-active" : "") + (extraClass ? " " + extraClass : ""),
           onClick: () => {
             viewState.folder = folderKey;
+            viewState.vaultPage = 1;
             loadVault();
           },
         },
@@ -2705,6 +2887,7 @@ async function renderPlazaTab(stage, ctx) {
         class: "pill-btn" + (viewState.plazaFilter === val ? " pill-accent" : ""),
         onClick: () => {
           viewState.plazaFilter = val;
+          viewState.plazaPage = 1;
           drawPricePills();
           loadPlaza();
         },
@@ -2718,6 +2901,7 @@ async function renderPlazaTab(stage, ctx) {
     clearTimeout(debounce);
     debounce = setTimeout(() => {
       viewState.plazaQ = searchIn.value.trim();
+      viewState.plazaPage = 1;
       loadPlaza();
     }, 200);
   });
@@ -2741,13 +2925,20 @@ async function renderPlazaTab(stage, ctx) {
     gridWrap.appendChild(el("p", { class: "muted" }, "正在加载社区灵感广场…"));
     try {
       const [scope, sort] = String(viewState.plazaFilter || "all:latest").split(":");
-      const qs = new URLSearchParams({ limit: "36", sort: sort || "latest" });
+      const limit = viewState.pageSize || 24;
+      const offset = Math.max(0, (viewState.plazaPage - 1) * limit);
+      const qs = new URLSearchParams({ limit: String(limit), offset: String(offset), sort: sort || "latest" });
       if (viewState.plazaQ) qs.set("q", viewState.plazaQ);
       if (scope && scope !== "all") qs.set("pricing", scope);
       const res = await api("GET", `/api/site/inspirations?${qs.toString()}`);
       const siteBase = (res.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
       const items = res.items || [];
+      const total = Number(res.total ?? items.length);
       clear(gridWrap);
+      if (!items.length && viewState.plazaPage > 1 && total > 0) {
+        viewState.plazaPage = Math.max(1, Math.ceil(total / limit));
+        return loadPlaza();
+      }
       if (!items.length) {
         gridWrap.appendChild(el("div", { class: "card col insp-empty" },
           el("h3", { style: { margin: 0 } }, "广场正在等待第一批灵感分享者！"),
@@ -2783,6 +2974,21 @@ async function renderPlazaTab(stage, ctx) {
         );
       });
       gridWrap.appendChild(masonry({ class: "insp-grid" }, cards));
+      const plazaPager = buildPaginationBar({
+        page: viewState.plazaPage,
+        pageSize: limit,
+        total,
+        onPageChange: (nextPage) => {
+          viewState.plazaPage = nextPage;
+          loadPlaza();
+        },
+        onPageSizeChange: (nextSize) => {
+          viewState.pageSize = nextSize;
+          viewState.plazaPage = 1;
+          loadPlaza();
+        },
+      });
+      if (plazaPager) gridWrap.appendChild(plazaPager);
     } catch (e) {
       clear(gridWrap);
       const msg = e?.message || "网络异常";

@@ -602,10 +602,14 @@ func (s *Server) enqueueAutoShareWithDelay(item AutoShareItem, extraOffset time.
 		m.mu.Unlock()
 		return ""
 	}
+	if item.Historical && m.userSkipped[autoShareSkipKey(item.Kind, item.TargetID)] {
+		m.mu.Unlock()
+		return ""
+	}
 	// Replace any existing pending timer for the same (kind, targetId) instead of duplicating.
 	for i := range m.items {
 		if m.items[i].Kind == item.Kind && m.items[i].TargetID == item.TargetID {
-			if m.items[i].Status == "published" || m.items[i].Status == "publishing" {
+			if m.items[i].Status == "published" || m.items[i].Status == "publishing" || (item.Historical && m.items[i].UserSkipped) {
 				m.mu.Unlock()
 				return ""
 			}

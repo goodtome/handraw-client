@@ -2,6 +2,29 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.20 (2026-11-29)
+
+### Features
+- **Works Detail Page Cloud Image Re-Fetch (`POST /api/works/{id}/refetch`) (#233)**:
+  - Added a `🔄 重新拉取` action button in the Works detail dock plus an automatic recovery card (`🔄 重新拉取当前图片`) whenever a local image fails to load due to accidental deletion or file corruption.
+  - Resolves original remote URLs across cached `image.meta.remoteUrl`, live `/api/studio/tasks`, published works/inspirations, and website generation history, downloads full-resolution originals via `Site.FetchOriginal` (`?original=1`), atomically restores files & regenerated `.thumbs` thumbnails, and cache-busts the UI immediately.
+- **Studio AI Dynamic Inspiration Themes & Tone Dice (#235)**:
+  - Added `POST /api/create/inspiration-themes` wired to unified text AI routing (`studioPlan` / `client_chat` / Harness / custom OpenAI providers with randomized offline fallback) so clicking `🎲 摇灵感` on the Studio page generates 3 brand-new AI themes (`单图`, `多图`, `海报`) excluding previously displayed ones alongside random styles, layouts, colors, and tones (`GET /api/resources/random`).
+- **One-Click Confirm-to-Unlock Paid Styles/Layouts in Canvas & Studio (#231)**:
+  - Intercepted locked exclusive/community asset errors with a one-click confirmation modal displaying point cost & balance, automatically unlocking assets and seamlessly resuming image generation.
+- **Inspiration Vault & Community Plaza Enhancements (#223, #224, #226)**:
+  - Added warm-paper pagination across Inspiration Vault & Community Plaza (#224), in-card like/favorite actions (#226), automatic sync for edited published inspirations, and a one-click `同步已发布` header action (#223).
+- **Prompt Fidelity & Text Directives (#230, #234)**:
+  - Preserved user input themes verbatim in Studio planning when no explicit design/plan/series request is given, and prepended `图片必须有文字。` to graphic-text prompt suffixes (#230, #234).
+
+### Fixes
+- **Canvas AI Assistant Single-Image Integrity (#232)**:
+  - Updated `canvasAssistant` system rules and added server-side normalization (`normalizeCanvasAssistantResponse`) so single-image requests and style/composition clauses stay intact inside 1 prompt entry rather than splitting into 3 output themes.
+- **ChatGPT & X (Twitter) Chrome Clipper Accuracy (#221, #222, #225, #227, #228, #229)**:
+  - Deduplicated ChatGPT DOM + conversation mapping image groups via UUID-normalized `file_<hex>` matching and active-branch traversal (#225), preserved checkmarks with clear green batch import summaries (#227), removed unwanted `助手提示词` / hidden prompt rewriting (#228), expanded truncated X author self-replies (#222), filtered stranger `@` chatter while extracting clean X prompts (#229), and preserved explicit caller `prompt` payloads cleanly in `POST /api/inspirations/clip` (#220, #229).
+- **Auto-Share Historical Scan Race & Test Reliability (#220)**:
+  - Guarded `enqueueAutoShareWithDelay` against re-enqueuing `Historical` items that were already marked `UserSkipped` / `m.userSkipped` concurrently during background wave drains.
+
 ## v0.6.19 (2026-11-28)
 
 ### Features

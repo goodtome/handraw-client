@@ -325,7 +325,7 @@ func TestInspirationsClip_EnrichesTruncatedXNoteTweet(t *testing.T) {
 		Item inspirationItem `json:"item"`
 	}
 	_ = json.Unmarshal(rec2.Body.Bytes(), &resp2)
-	if !strings.Contains(resp2.Item.Prompt, "[作者评论区补充]") || !strings.Contains(resp2.Item.Prompt, "Full cinematic portrait prompt") {
-		t.Fatalf("expected author reply prompt merged, got %q", resp2.Item.Prompt)
+	if !strings.Contains(resp2.Item.Prompt, "Full cinematic portrait prompt") || strings.Contains(resp2.Item.Prompt, "Prompt in the reply below") {
+		t.Fatalf("expected clean author reply prompt without teaser wrapper, got %q", resp2.Item.Prompt)
 	}
 }

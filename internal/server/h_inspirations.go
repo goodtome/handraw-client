@@ -1378,46 +1378,52 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 	}
 
 	if isXClip {
-		baseMain, preReplies := splitPreMergedXText(rawTxt)
-		if len(replyTexts) == 0 && len(preReplies) > 0 {
-			replyTexts = preReplies
-		}
-		// Always expand truncated Note Tweet main text via FxTwitter/VxTwitter (#96, #229),
-		// even if author replies exist, so main-tweet prompts are never truncated.
-		if isXStatusURL(body.SourceURL) && (body.Truncated || looksLikeTruncatedXClip(baseMain)) {
-			fetchCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-			ext, err := s.extractInspirationFromURL(fetchCtx, strings.TrimSpace(body.SourceURL))
-			cancel()
-			if err == nil {
-				extText := strings.TrimSpace(ext.Text)
-				if len([]rune(extText)) > len([]rune(baseMain)) {
-					baseMain = extText
-				}
-				if strings.TrimSpace(body.ImageURL) == "" && strings.TrimSpace(body.ImageDataURL) == "" && len(ext.Images) > 0 {
-					body.ImageURL = ext.Images[0]
-				}
-				if strings.TrimSpace(body.SourceAuthor) == "" && strings.TrimSpace(ext.Author) != "" {
-					body.SourceAuthor = strings.TrimSpace(ext.Author)
-				}
-				if strings.TrimSpace(ext.SourceURL) != "" {
-					body.SourceURL = strings.TrimSpace(ext.SourceURL)
-				}
-			}
-		}
-
-		// Extract clean prompt only, filtering out stranger @mention chatter and hype (#229).
-		// If neither main tweet nor author self-replies contain an actual prompt, prm is "".
-		cleanPrm, cleanReplies := resolveCleanXPrompt(baseMain, replyTexts, body.SourceAuthor)
-		prm = cleanPrm
-		if len(cleanReplies) > 0 {
-			joinedRep := strings.Join(cleanReplies, "\n\n")
-			if baseMain != "" {
-				rawTxt = "[主推文]\n" + baseMain + "\n\n[作者评论区补充]\n" + joinedRep
-			} else {
-				rawTxt = joinedRep
-			}
+		if rawTxt == "" && len(replyTexts) == 0 && !body.Truncated && strings.TrimSpace(body.Prompt) != "" {
+			// Direct caller supplied explicit cleaned prompt with no scraped tweet rawText (#220, #229).
+			rawTxt = strings.TrimSpace(body.Prompt)
+			prm = rawTxt
 		} else {
-			rawTxt = baseMain
+			baseMain, preReplies := splitPreMergedXText(rawTxt)
+			if len(replyTexts) == 0 && len(preReplies) > 0 {
+				replyTexts = preReplies
+			}
+			// Always expand truncated Note Tweet main text via FxTwitter/VxTwitter (#96, #229),
+			// even if author replies exist, so main-tweet prompts are never truncated.
+			if isXStatusURL(body.SourceURL) && (body.Truncated || looksLikeTruncatedXClip(baseMain)) {
+				fetchCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+				ext, err := s.extractInspirationFromURL(fetchCtx, strings.TrimSpace(body.SourceURL))
+				cancel()
+				if err == nil {
+					extText := strings.TrimSpace(ext.Text)
+					if len([]rune(extText)) > len([]rune(baseMain)) {
+						baseMain = extText
+					}
+					if strings.TrimSpace(body.ImageURL) == "" && strings.TrimSpace(body.ImageDataURL) == "" && len(ext.Images) > 0 {
+						body.ImageURL = ext.Images[0]
+					}
+					if strings.TrimSpace(body.SourceAuthor) == "" && strings.TrimSpace(ext.Author) != "" {
+						body.SourceAuthor = strings.TrimSpace(ext.Author)
+					}
+					if strings.TrimSpace(ext.SourceURL) != "" {
+						body.SourceURL = strings.TrimSpace(ext.SourceURL)
+					}
+				}
+			}
+
+			// Extract clean prompt only, filtering out stranger @mention chatter and hype (#229).
+			// If neither main tweet nor author self-replies contain an actual prompt, prm is "".
+			cleanPrm, cleanReplies := resolveCleanXPrompt(baseMain, replyTexts, body.SourceAuthor)
+			prm = cleanPrm
+			if len(cleanReplies) > 0 {
+				joinedRep := strings.Join(cleanReplies, "\n\n")
+				if baseMain != "" {
+					rawTxt = "[主推文]\n" + baseMain + "\n\n[作者评论区补充]\n" + joinedRep
+				} else {
+					rawTxt = joinedRep
+				}
+			} else {
+				rawTxt = baseMain
+			}
 		}
 	} else if len(replyTexts) > 0 {
 		baseMain, _ := splitPreMergedXText(rawTxt)

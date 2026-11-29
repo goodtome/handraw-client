@@ -1,7 +1,199 @@
 (() => {
   const MARK_ATTR = "data-handraw-clipper-bound";
   const SHOW_MORE_TEXT_RE = /^(显示更多|Show more|もっと見る|もっと表示|Mostrar más|Voir plus|Mehr anzeigen)$/i;
-  const PROMPT_IN_REPLY_RE = /评论区|楼下|回复里|评论里|见评论|在评论|看评论|附评论|置顶评论|提示词在|咒语在|prompt\b.{0,24}(below|reply|replies|comment|comments|thread)|in the (reply|replies|comments)|reply below|thread below|check (the )?comments|👇|⬇️|⬇|🧵/i;
+  const PROMPT_IN_REPLY_RE = /评论区|楼下|回复里|回复中|评论里|评论中|见评论|在评论|看评论|附评论|置顶评论|提示词在|提示在|提示如下|咒语在|下方|prompt\b.{0,30}(below|reply|replies|comment|comments|thread|👇|⬇️|⬇|↓)|in the (reply|replies|comments)|reply below|thread below|check (the )?comments|👇|⬇️|⬇|↓|🧵/i;
+  const DISCOVER_MORE_RE = /^(Discover more|发现更多|More posts|相关帖子|更多帖子|You might also like|你可能还喜欢)$/i;
+  const X_BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
+  const X_TWEET_DETAIL_FEATURES = {
+    rweb_video_screen_enabled: false,
+    payments_enabled: false,
+    profile_label_improvements_pcf_label_in_post_enabled: true,
+    rweb_tipjar_consumption_enabled: true,
+    verified_phone_label_enabled: false,
+    creator_subscriptions_tweet_preview_api_enabled: true,
+    responsive_web_graphql_timeline_navigation_enabled: true,
+    responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
+    premium_content_api_read_enabled: false,
+    communities_web_enable_tweet_community_results_fetch: true,
+    c9s_tweet_anatomy_moderator_badge_enabled: true,
+    responsive_web_grok_analyze_button_fetch_trends_enabled: false,
+    responsive_web_grok_analyze_post_followups_enabled: true,
+    responsive_web_jetfuel_frame: true,
+    responsive_web_grok_share_attachment_enabled: true,
+    articles_preview_enabled: true,
+    responsive_web_edit_tweet_api_enabled: true,
+    graphql_is_translatable_rweb_tweet_is_translatable_enabled: true,
+    view_counts_everywhere_api_enabled: true,
+    longform_notetweets_consumption_enabled: true,
+    responsive_web_twitter_article_tweet_consumption_enabled: true,
+    tweet_awards_web_tipping_enabled: false,
+    responsive_web_grok_show_grok_translated_post: false,
+    responsive_web_grok_analysis_button_from_backend: true,
+    creator_subscriptions_quote_tweet_preview_enabled: false,
+    freedom_of_speech_not_reach_fetch_enabled: true,
+    standardized_nudges_misinfo: true,
+    tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
+    longform_notetweets_rich_text_read_enabled: true,
+    longform_notetweets_inline_media_enabled: true,
+    responsive_web_grok_image_annotation_enabled: true,
+    responsive_web_grok_imagine_annotation_enabled: true,
+    responsive_web_grok_community_note_auto_translation_is_enabled: false,
+    responsive_web_enhance_cards_enabled: false,
+    rweb_lists_timeline_redesign_enabled: true,
+    responsive_web_twitter_blue_verified_badge_is_enabled: true,
+    tweetypie_unmention_optimization_enabled: true,
+    vibe_api_enabled: true,
+    responsive_web_text_conversations_enabled: false,
+    interactive_text_enabled: true,
+    blue_business_profile_image_shape_enabled: true,
+  };
+  const X_FIELD_TOGGLES = {
+    withArticleRichContentState: true,
+    withArticlePlainText: false,
+    withGrokAnalyze: false,
+    withDisallowedReplyControls: false,
+  };
+
+  let cachedTweetDetailQid = "";
+
+  function readCookie(name) {
+    try {
+      const m = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+      return m ? decodeURIComponent(m[1]).trim() : "";
+    } catch {
+      return "";
+    }
+  }
+
+  async function discoverTweetDetailQid() {
+    if (cachedTweetDetailQid) return cachedTweetDetailQid;
+    try {
+      const scripts = Array.from(document.querySelectorAll('script[src*="abs.twimg.com/responsive-web/client-web/"]'))
+        .map((s) => s.src)
+        .sort((a, b) => (b.includes("/main.") ? 1 : 0) - (a.includes("/main.") ? 1 : 0));
+      for (const src of scripts.slice(0, 4)) {
+        try {
+          const resp = await fetch(src, { cache: "force-cache" });
+          if (!resp.ok) continue;
+          const text = await resp.text();
+          const m = text.match(/queryId:"([A-Za-z0-9_-]+)",operationName:"TweetDetail"/);
+          if (m) {
+            cachedTweetDetailQid = m[1];
+            return cachedTweetDetailQid;
+          }
+        } catch {}
+      }
+    } catch {}
+    return "";
+  }
+
+  function extractGqlTweetNode(rawResult) {
+    if (!rawResult || typeof rawResult !== "object") return null;
+    const tr = rawResult.__typename === "TweetWithVisibilityResults" ? rawResult.tweet : rawResult;
+    if (!tr || typeof tr !== "object") return null;
+    const legacy = tr.legacy || {};
+    const userRes = tr.core?.user_results?.result || {};
+    const screenName = userRes.core?.screen_name || userRes.legacy?.screen_name || "";
+    const noteText = tr.note_tweet?.note_tweet_results?.result?.text || "";
+    const fullText = String(noteText || legacy.full_text || "").trim();
+    const tid = String(tr.rest_id || legacy.id_str || "").trim();
+    if (!tid && !fullText) return null;
+    return { id: tid, screenName, text: fullText };
+  }
+
+  // Fast in-page X GraphQL TweetDetail fetch (#222): grabs complete Note Tweet main
+  // text + all author self-replies in ~250ms with zero background-tab throttling.
+  async function fetchAuthorRepliesViaGraphQL(sourceUrl, expectedAuthor) {
+    const m = String(sourceUrl || "").match(/\/status\/(\d+)/i);
+    if (!m) return null;
+    const statusId = m[1];
+    const ct0 = readCookie("ct0");
+    if (!ct0) return null;
+    const qid = await discoverTweetDetailQid();
+    if (!qid) return null;
+
+    const variables = {
+      focalTweetId: statusId,
+      with_rux_injections: false,
+      rankingMode: "Relevance",
+      includePromotedContent: true,
+      withCommunity: true,
+      withQuickPromoteEligibilityTweetFields: true,
+      withBirdwatchNotes: true,
+      withVoice: true,
+    };
+    const qs = new URLSearchParams({
+      variables: JSON.stringify(variables),
+      features: JSON.stringify(X_TWEET_DETAIL_FEATURES),
+      fieldToggles: JSON.stringify(X_FIELD_TOGGLES),
+    });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const resp = await fetch(`/i/api/graphql/${qid}/TweetDetail?${qs.toString()}`, {
+        method: "GET",
+        credentials: "include",
+        headers: {
+          authorization: `Bearer ${X_BEARER}`,
+          "x-csrf-token": ct0,
+          "x-twitter-auth-type": "OAuth2Session",
+          "x-twitter-active-user": "yes",
+        },
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      const instructions = data?.data?.threaded_conversation_with_injections_v2?.instructions || [];
+      const nodes = [];
+      for (const instr of instructions) {
+        for (const entry of instr?.entries || []) {
+          const content = entry?.content || {};
+          if (content.itemContent?.tweet_results?.result) {
+            const n = extractGqlTweetNode(content.itemContent.tweet_results.result);
+            if (n) nodes.push(n);
+          }
+          if (Array.isArray(content.items)) {
+            for (const it of content.items) {
+              const r = it?.item?.itemContent?.tweet_results?.result;
+              if (r) {
+                const n = extractGqlTweetNode(r);
+                if (n) nodes.push(n);
+              }
+            }
+          }
+        }
+      }
+      if (!nodes.length) return null;
+      const focalIdx = nodes.findIndex((n) => n.id === statusId);
+      const focal = focalIdx >= 0 ? nodes[focalIdx] : nodes[0];
+      const authorNorm = String(focal.screenName || expectedAuthor || "").trim().toLowerCase().replace(/^@/, "");
+      const mainText = focal.text || "";
+      const seen = new Set([mainText]);
+      const replyTexts = [];
+      const replyUrls = [];
+      const start = focalIdx >= 0 ? focalIdx + 1 : 1;
+      for (let i = start; i < nodes.length; i++) {
+        const n = nodes[i];
+        const sn = String(n.screenName || "").trim().toLowerCase().replace(/^@/, "");
+        if (!authorNorm || sn !== authorNorm) continue;
+        if (!n.text || n.text.length < 6 || seen.has(n.text)) continue;
+        seen.add(n.text);
+        replyTexts.push(n.text);
+        if (n.id) replyUrls.push(`https://x.com/${n.screenName || authorNorm}/status/${n.id}`);
+        if (replyTexts.length >= 3) break;
+      }
+      return {
+        mainText,
+        replyTexts,
+        replyUrls,
+        author: focal.screenName ? `@${focal.screenName}` : expectedAuthor,
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   function normalizeTwimgUrl(rawUrl) {
     try {
@@ -53,16 +245,36 @@
     return Boolean(na && nb && na === nb);
   }
 
+  function isInsideQuotedTweet(node, article) {
+    if (!node || !article) return false;
+    const primaryUserHeader = article.querySelector('[data-testid="User-Name"]');
+    let cur = node.parentElement;
+    while (cur && cur !== article) {
+      if (cur.getAttribute("data-testid") === "quoteTweet") return true;
+      if (cur.getAttribute("role") === "link" && cur.getAttribute("tabindex") === "0") {
+        const nestedUser = cur.querySelector('[data-testid="User-Name"]');
+        if (nestedUser && nestedUser !== primaryUserHeader) return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function readTweetText(article) {
-    const textNodes = article.querySelectorAll('[data-testid="tweetText"]');
-    return Array.from(textNodes)
+    const allNodes = Array.from(article.querySelectorAll('[data-testid="tweetText"]'));
+    const ownNodes = allNodes.filter((n) => !isInsideQuotedTweet(n, article));
+    const useNodes = ownNodes.length > 0 ? ownNodes : allNodes.slice(0, 1);
+    return useNodes
       .map((n) => (n.innerText || n.textContent || "").trim())
       .filter(Boolean)
       .join("\n\n");
   }
 
   function extractImages(article) {
-    return Array.from(article.querySelectorAll('img[src*="pbs.twimg.com/media"]'))
+    const allImgs = Array.from(article.querySelectorAll('img[src*="pbs.twimg.com/media"]'));
+    const ownImgs = allImgs.filter((im) => !isInsideQuotedTweet(im, article));
+    const useImgs = ownImgs.length > 0 ? ownImgs : allImgs;
+    return useImgs
       .map((img) => normalizeTwimgUrl(img.src))
       .filter(Boolean);
   }
@@ -120,41 +332,55 @@
     return { expanded, stillTruncated };
   }
 
+  function reachedDiscoverMoreBoundary(prevArticle, nextArticle) {
+    if (!prevArticle || !nextArticle) return false;
+    const prevCell = prevArticle.closest('[data-testid="cellInnerDiv"]');
+    const nextCell = nextArticle.closest('[data-testid="cellInnerDiv"]');
+    if (!prevCell || !nextCell || prevCell.parentElement !== nextCell.parentElement) return false;
+    let cur = prevCell.nextElementSibling;
+    let steps = 0;
+    while (cur && cur !== nextCell && steps < 12) {
+      const txt = (cur.innerText || cur.textContent || "").trim();
+      if (txt && txt.length < 40 && DISCOVER_MORE_RE.test(txt)) return true;
+      cur = cur.nextElementSibling;
+      steps++;
+    }
+    return false;
+  }
+
   async function collectAuthorRepliesFromDom(article, authorHandle, mainText) {
-    if (!authorHandle) return [];
+    // Only harvest replies from DOM on a status detail page (#222). On profile/home
+    // timelines, adjacent tweets by the same author are unrelated posts — let the
+    // serialized background detail-tab fetcher pull real comment-section replies instead.
+    if (!authorHandle || !isStatusDetailPage()) return { replyTexts: [], replyUrls: [] };
     const all = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
     const idx = all.indexOf(article);
-    if (idx < 0) return [];
+    if (idx < 0) return { replyTexts: [], replyUrls: [] };
 
-    const replies = [];
+    const replyTexts = [];
+    const replyUrls = [];
     const seen = new Set([mainText.trim()]);
-    const onDetail = isStatusDetailPage();
-    const maxLookahead = onDetail ? 8 : 2;
+    const maxLookahead = 18;
+    let prevArt = article;
 
     for (let i = idx + 1; i < all.length && i <= idx + maxLookahead; i++) {
       const cand = all[i];
+      if (reachedDiscoverMoreBoundary(prevArt, cand)) break;
+      prevArt = cand;
       const candAuthor = extractAuthorHandle(cand);
       if (!sameHandle(candAuthor, authorHandle)) {
-        if (!onDetail) break;
         continue;
-      }
-      if (!onDetail) {
-        // On timeline lists, only treat immediately following same-author tweet as a thread reply
-        // when visually adjacent (avoid grabbing an unrelated post on the author's profile feed).
-        const r1 = article.getBoundingClientRect();
-        const r2 = cand.getBoundingClientRect();
-        const gap = r2.top - r1.bottom;
-        const looksThread = gap >= -4 && gap <= 48 && (PROMPT_IN_REPLY_RE.test(mainText) || Boolean(article.querySelector('[data-testid="Tweet-User-Avatar"]')));
-        if (!looksThread) break;
       }
       await tryExpandTweetInline(cand);
       const txt = readTweetText(cand);
       if (!txt || txt.length < 6 || seen.has(txt)) continue;
       seen.add(txt);
-      replies.push(txt);
-      if (replies.length >= 3) break;
+      replyTexts.push(txt);
+      const rUrl = extractCanonicalStatusUrl(cand);
+      if (/\/status\/\d+/i.test(rUrl)) replyUrls.push(rUrl);
+      if (replyTexts.length >= 3) break;
     }
-    return replies;
+    return { replyTexts, replyUrls };
   }
 
   function findParentTweetMedia(article, authorHandle) {
@@ -190,13 +416,14 @@
   }
 
   function shouldCheckRepliesOnList(mainText, hasMedia, sourceUrl, sourceAuthor, replyCount) {
-    if (isStatusDetailPage() || replyCount > 0) return false;
+    if (replyCount > 0) return false;
     if (!/^https:\/\/x\.com\/[^/]+\/status\/\d+/i.test(sourceUrl || "")) return false;
     if (!sourceAuthor) return false;
     const t = String(mainText || "").trim();
     if (PROMPT_IN_REPLY_RE.test(t)) return true;
-    // Common X AI-art pattern: image + short teaser caption in main tweet, full prompt in reply.
-    if (hasMedia && t.length < 180) return true;
+    // Even on list views without explicit "prompt below" wording, short/medium media
+    // posts often place the actual prompt in the author's first self-reply (#222).
+    if (!isStatusDetailPage() && hasMedia && t.length < 520) return true;
     return false;
   }
 
@@ -216,11 +443,30 @@
       }
     }
 
-    const replyTexts = await collectAuthorRepliesFromDom(article, sourceAuthor, mainText);
-    const mergedText = mergeMainAndReplies(mainText, replyTexts);
-    const checkReplies = shouldCheckRepliesOnList(mainText, imgs.length > 0, sourceUrl, sourceAuthor, replyTexts.length);
+    let { replyTexts, replyUrls } = await collectAuthorRepliesFromDom(article, sourceAuthor, mainText);
+    let finalMainText = mainText;
+    let gqlResolved = false;
 
-    const titleSeed = (parentMedia?.parentText || mainText || replyTexts[0] || "").replace(/\s+/g, " ").trim();
+    // Fast path (#222): fetch complete Note Tweet + author self-replies directly via X GraphQL
+    // inside the authenticated page (~250ms, immune to Chrome background-tab throttling).
+    if (shouldCheckRepliesOnList(mainText, imgs.length > 0, sourceUrl, sourceAuthor, replyTexts.length)) {
+      const gql = await fetchAuthorRepliesViaGraphQL(sourceUrl, sourceAuthor);
+      if (gql) {
+        gqlResolved = true;
+        if (gql.mainText && gql.mainText.length > finalMainText.length) {
+          finalMainText = gql.mainText;
+        }
+        if (gql.replyTexts && gql.replyTexts.length > 0) {
+          replyTexts = gql.replyTexts;
+          replyUrls = gql.replyUrls || [];
+        }
+      }
+    }
+
+    const mergedText = mergeMainAndReplies(finalMainText, replyTexts);
+    const checkReplies = !gqlResolved && shouldCheckRepliesOnList(finalMainText, imgs.length > 0, sourceUrl, sourceAuthor, replyTexts.length);
+
+    const titleSeed = (parentMedia?.parentText || finalMainText || replyTexts[0] || "").replace(/\s+/g, " ").trim();
     const title = titleSeed
       ? titleSeed.slice(0, 32)
       : (sourceAuthor ? `${sourceAuthor} 的 X 灵感图` : "X 推文灵感");
@@ -231,10 +477,11 @@
       rawText: mergedText,
       prompt: mergedText,
       replyTexts,
+      replyUrls,
       sourceUrl,
       sourceAuthor,
       sourceChannel: "x",
-      truncated: Boolean(truncated || findShowMoreControl(article)),
+      truncated: Boolean(!gqlResolved && (truncated || findShowMoreControl(article))),
       checkReplies,
     };
   }

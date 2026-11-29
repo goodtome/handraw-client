@@ -1276,6 +1276,12 @@ func (s *Server) inspirationsClipPing(w http.ResponseWriter, r *http.Request) (a
 	}, nil
 }
 
+var rePromptInReplyTeaser = regexp.MustCompile(`(?i)评论区|楼下|回复里|回复中|评论里|评论中|见评论|在评论|看评论|附评论|置顶评论|提示词在|提示在|提示如下|咒语在|提示在下方|prompt\b.{0,30}(below|reply|replies|comment|comments|thread|👇|⬇️|⬇|↓)|in the (reply|replies|comments)|reply below|thread below|check (the )?comments|👇|⬇️|⬇|↓|🧵`)
+
+func looksLikePromptInReplyTeaser(s string) bool {
+	return rePromptInReplyTeaser.MatchString(strings.TrimSpace(s))
+}
+
 func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		Title         string   `json:"title"`
@@ -1285,6 +1291,7 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 		Text          string   `json:"text"`
 		Prompt        string   `json:"prompt"`
 		ReplyTexts    []string `json:"replyTexts"`
+		ReplyURLs     []string `json:"replyUrls"`
 		SourceURL     string   `json:"sourceUrl"`
 		SourceAuthor  string   `json:"sourceAuthor"`
 		SourceChannel string   `json:"sourceChannel"`
@@ -1311,22 +1318,59 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 	}
 	rawTxt := strings.TrimSpace(firstStr(body.RawText, body.Text))
 	prm := strings.TrimSpace(firstStr(body.Prompt, rawTxt))
-	if len(body.ReplyTexts) > 0 {
+
+	// Expand truncated Note Tweet author replies via FxTwitter/VxTwitter when replyUrls are supplied (#222).
+	replyTexts := make([]string, 0, len(body.ReplyTexts))
+	for i, rt := range body.ReplyTexts {
+		clean := strings.TrimSpace(rt)
+		if i < len(body.ReplyURLs) && isXStatusURL(body.ReplyURLs[i]) && (clean == "" || looksLikeTruncatedXClip(clean)) {
+			fetchCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			ext, err := s.extractInspirationFromURL(fetchCtx, strings.TrimSpace(body.ReplyURLs[i]))
+			cancel()
+			if err == nil {
+				extText := strings.TrimSpace(ext.Text)
+				if len([]rune(extText)) > len([]rune(clean)) {
+					clean = extText
+				}
+			}
+		}
+		if clean != "" {
+			replyTexts = append(replyTexts, clean)
+		}
+	}
+
+	if len(replyTexts) > 0 {
+		// Strip any pre-merged reply block from rawTxt so upgraded replyTexts replace cleanly.
+		baseMain := rawTxt
+		if idx := strings.Index(baseMain, "[作者评论区补充]"); idx >= 0 {
+			baseMain = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(baseMain[:idx]), "[主推文]"))
+		}
 		var extra []string
-		for _, rt := range body.ReplyTexts {
-			c := strings.TrimSpace(rt)
-			if c != "" && !strings.Contains(rawTxt, c) {
+		for _, c := range replyTexts {
+			if c != "" && !strings.Contains(baseMain, c) {
 				extra = append(extra, c)
 			}
 		}
 		if len(extra) > 0 {
 			joined := strings.Join(extra, "\n\n")
-			if rawTxt == "" {
+			if baseMain == "" {
 				rawTxt = joined
+				prm = joined
 			} else {
-				rawTxt = "[主推文]\n" + rawTxt + "\n\n[作者评论区补充]\n" + joined
+				rawTxt = "[主推文]\n" + baseMain + "\n\n[作者评论区补充]\n" + joined
+				if looksLikePromptInReplyTeaser(baseMain) {
+					// Main tweet is a teaser pointing to the comment section; use the clean reply prompt directly (#222).
+					prm = joined
+				} else {
+					prm = rawTxt
+				}
 			}
-			prm = rawTxt
+		}
+	} else if idx := strings.Index(rawTxt, "[作者评论区补充]"); idx >= 0 {
+		baseMain := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawTxt[:idx]), "[主推文]"))
+		repPart := strings.TrimSpace(rawTxt[idx+len("[作者评论区补充]"):])
+		if repPart != "" && looksLikePromptInReplyTeaser(baseMain) {
+			prm = repPart
 		}
 	}
 	if strings.TrimSpace(body.SourceURL) == "" {

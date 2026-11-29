@@ -264,10 +264,23 @@ function mergeMainAndReplies(mainText, replyTexts) {
   return `[主推文]\n${cleanMain}\n\n[作者评论区补充]\n${cleanReplies.join("\n\n")}`;
 }
 
+// Serialize background detail-tab reply fetches so rapid clicking on multiple X
+// posts never opens competing throttled tabs that time out (#222).
+let bgTabQueueTail = Promise.resolve();
+function runSerializedBgTab(fn) {
+  const next = bgTabQueueTail.then(fn, fn);
+  bgTabQueueTail = next.catch(() => {});
+  return next;
+}
+
 async function fetchTweetAndAuthorRepliesViaBgTab(sourceUrl, expectedAuthor) {
   if (!/^https:\/\/(?:x|twitter)\.com\/[^/]+\/status\/\d+/i.test(String(sourceUrl || ""))) {
     return null;
   }
+  return runSerializedBgTab(() => _fetchTweetAndAuthorRepliesViaBgTabImpl(sourceUrl, expectedAuthor));
+}
+
+async function _fetchTweetAndAuthorRepliesViaBgTabImpl(sourceUrl, expectedAuthor) {
   const statusIdMatch = String(sourceUrl).match(/\/status\/(\d+)/i);
   const statusId = statusIdMatch ? statusIdMatch[1] : "";
   let bgTab = null;
@@ -275,20 +288,44 @@ async function fetchTweetAndAuthorRepliesViaBgTab(sourceUrl, expectedAuthor) {
     bgTab = await chrome.tabs.create({ url: sourceUrl, active: false });
     if (!bgTab?.id) return null;
 
-    const deadline = Date.now() + 6500;
+    const deadline = Date.now() + 14000;
     let firstMainSeenAt = 0;
+    let scrolledSteps = 0;
     let lastSnapshot = null;
 
     while (Date.now() < deadline) {
-      await sleep(450);
+      await sleep(500);
+      const wantScroll = firstMainSeenAt > 0 && (
+        (scrolledSteps === 0 && Date.now() - firstMainSeenAt >= 1500) ||
+        (scrolledSteps === 1 && Date.now() - firstMainSeenAt >= 3200)
+      );
+      if (wantScroll) scrolledSteps++;
+
       let execRes = null;
       try {
         execRes = await chrome.scripting.executeScript({
           target: { tabId: bgTab.id },
-          args: [statusId, String(expectedAuthor || "")],
-          func: async (targetId, wantAuthor) => {
+          args: [statusId, String(expectedAuthor || ""), wantScroll],
+          func: async (targetId, wantAuthor, doScroll) => {
             const showMoreRe = /^(显示更多|Show more|もっと見る|もっと表示|Mostrar más|Voir plus|Mehr anzeigen)$/i;
+            const showRepliesRe = /^(显示更多回复|Show more replies|Show additional replies|显示其他回复|Show probable spam|Show)$/i;
+            const discoverMoreRe = /^(Discover more|发现更多|More posts|相关帖子|更多帖子|You might also like|你可能还喜欢)$/i;
             const normHandle = (h) => String(h || "").trim().toLowerCase().replace(/^@/, "");
+
+            const isInsideQuoted = (node, art) => {
+              const primaryUser = art.querySelector('[data-testid="User-Name"]');
+              let cur = node.parentElement;
+              while (cur && cur !== art) {
+                if (cur.getAttribute("data-testid") === "quoteTweet") return true;
+                if (cur.getAttribute("role") === "link" && cur.getAttribute("tabindex") === "0") {
+                  const nestedUser = cur.querySelector('[data-testid="User-Name"]');
+                  if (nestedUser && nestedUser !== primaryUser) return true;
+                }
+                cur = cur.parentElement;
+              }
+              return false;
+            };
+
             const getHandle = (art) => {
               const box = art.querySelector('[data-testid="User-Name"]');
               if (box) {
@@ -297,10 +334,31 @@ async function fetchTweetAndAuthorRepliesViaBgTab(sourceUrl, expectedAuthor) {
               }
               return "";
             };
-            const readText = (art) => Array.from(art.querySelectorAll('[data-testid="tweetText"]'))
-              .map((n) => (n.innerText || n.textContent || "").trim())
-              .filter(Boolean)
-              .join("\n\n");
+
+            const getCanonicalUrl = (art) => {
+              const tEl = art.querySelector("time");
+              const tLink = tEl ? tEl.closest('a[href*="/status/"]') : null;
+              const link = tLink || art.querySelector('a[href*="/status/"]');
+              if (!link?.href) return "";
+              try {
+                const u = new URL(link.href);
+                const m = u.pathname.match(/^\/([^/]+)\/status\/(\d+)/);
+                return m ? `https://x.com/${m[1]}/status/${m[2]}` : "";
+              } catch {
+                return "";
+              }
+            };
+
+            const readText = (art) => {
+              const all = Array.from(art.querySelectorAll('[data-testid="tweetText"]'));
+              const own = all.filter((n) => !isInsideQuoted(n, art));
+              const use = own.length > 0 ? own : all.slice(0, 1);
+              return use
+                .map((n) => (n.innerText || n.textContent || "").trim())
+                .filter(Boolean)
+                .join("\n\n");
+            };
+
             const expandSafe = (art) => {
               const ctrl = art.querySelector('[data-testid="tweet-text-show-more-link"]') ||
                 Array.from(art.querySelectorAll('button, [role="button"]')).find((el) => showMoreRe.test((el.textContent || "").trim()));
@@ -310,6 +368,33 @@ async function fetchTweetAndAuthorRepliesViaBgTab(sourceUrl, expectedAuthor) {
               }
               return false;
             };
+
+            const hitDiscoverBoundary = (prevArt, nextArt) => {
+              const c1 = prevArt.closest('[data-testid="cellInnerDiv"]');
+              const c2 = nextArt.closest('[data-testid="cellInnerDiv"]');
+              if (!c1 || !c2 || c1.parentElement !== c2.parentElement) return false;
+              let cur = c1.nextElementSibling;
+              let steps = 0;
+              while (cur && cur !== c2 && steps < 12) {
+                const txt = (cur.innerText || cur.textContent || "").trim();
+                if (txt && txt.length < 40 && discoverMoreRe.test(txt)) return true;
+                cur = cur.nextElementSibling;
+                steps++;
+              }
+              return false;
+            };
+
+            if (doScroll) {
+              // Expand "Show more replies" controls before scrolling further
+              for (const b of document.querySelectorAll('button, [role="button"]')) {
+                const txt = (b.textContent || "").trim();
+                if (txt && txt.length < 40 && showRepliesRe.test(txt)) {
+                  try { b.click(); } catch {}
+                }
+              }
+              window.scrollBy(0, 750);
+              await new Promise((r) => setTimeout(r, 400));
+            }
 
             const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
             if (!articles.length) return { ready: false, count: 0 };
@@ -325,8 +410,11 @@ async function fetchTweetAndAuthorRepliesViaBgTab(sourceUrl, expectedAuthor) {
 
             let clickedExpand = expandSafe(mainArt);
             const authorReplyArts = [];
-            for (let i = mainIdx + 1; i < articles.length && i <= mainIdx + 8; i++) {
+            let prevArt = mainArt;
+            for (let i = mainIdx + 1; i < articles.length && i <= mainIdx + 20; i++) {
               const cand = articles[i];
+              if (hitDiscoverBoundary(prevArt, cand)) break;
+              prevArt = cand;
               const h = getHandle(cand);
               if (wantNorm && normHandle(h) === wantNorm) {
                 if (expandSafe(cand)) clickedExpand = true;
@@ -335,20 +423,25 @@ async function fetchTweetAndAuthorRepliesViaBgTab(sourceUrl, expectedAuthor) {
               }
             }
             if (clickedExpand) {
-              await new Promise((r) => setTimeout(r, 550));
+              await new Promise((r) => setTimeout(r, 600));
             }
 
             const mainText = readText(mainArt);
             const seen = new Set([mainText]);
             const replyTexts = [];
+            const replyUrls = [];
             for (const ra of authorReplyArts) {
               const t = readText(ra);
               if (t && t.length >= 6 && !seen.has(t)) {
                 seen.add(t);
                 replyTexts.push(t);
+                const rUrl = getCanonicalUrl(ra);
+                if (rUrl) replyUrls.push(rUrl);
               }
             }
-            const imgEl = mainArt.querySelector('img[src*="pbs.twimg.com/media"]');
+            const ownImgs = Array.from(mainArt.querySelectorAll('img[src*="pbs.twimg.com/media"]'))
+              .filter((im) => !isInsideQuoted(im, mainArt));
+            const imgEl = ownImgs[0] || mainArt.querySelector('img[src*="pbs.twimg.com/media"]');
             let imageUrl = imgEl ? imgEl.src : "";
             try {
               if (imageUrl) {
@@ -362,6 +455,7 @@ async function fetchTweetAndAuthorRepliesViaBgTab(sourceUrl, expectedAuthor) {
               count: articles.length,
               mainText,
               replyTexts,
+              replyUrls,
               imageUrl,
               author: authorHandle,
             };
@@ -376,14 +470,13 @@ async function fetchTweetAndAuthorRepliesViaBgTab(sourceUrl, expectedAuthor) {
       if (!snap || !snap.ready) continue;
       lastSnapshot = snap;
       if (!firstMainSeenAt) firstMainSeenAt = Date.now();
-      // Exit early as soon as author self-replies are found, or once other replies loaded and settled.
+      // Exit early as soon as author self-replies are found.
       if (snap.replyTexts && snap.replyTexts.length > 0) {
         return snap;
       }
-      if (snap.count >= 3 && Date.now() - firstMainSeenAt >= 900) {
-        return snap;
-      }
-      if (Date.now() - firstMainSeenAt >= 2200) {
+      // Wait up to 5.5s after main tweet loads (allowing two gentle scroll+expand passes)
+      // so popular tweets with stranger replies above the author reply aren't abandoned at 900ms.
+      if (Date.now() - firstMainSeenAt >= 5500) {
         return snap;
       }
     }
@@ -407,11 +500,15 @@ async function deliverClip(payload, tabId = null) {
       const baseMain = String(nextPayload.rawText || nextPayload.prompt || "");
       const betterMain = (bg.mainText && bg.mainText.length > baseMain.length) ? bg.mainText : baseMain;
       const bgReplies = Array.isArray(bg.replyTexts) ? bg.replyTexts.filter(Boolean) : [];
+      const bgReplyUrls = Array.isArray(bg.replyUrls) ? bg.replyUrls.filter(Boolean) : [];
       if (bgReplies.length > 0 || betterMain.length > baseMain.length) {
         const merged = mergeMainAndReplies(betterMain, bgReplies);
         nextPayload.rawText = merged;
         nextPayload.prompt = merged;
         nextPayload.replyTexts = bgReplies;
+        if (bgReplyUrls.length > 0) {
+          nextPayload.replyUrls = bgReplyUrls;
+        }
         if (bgReplies.length > 0) {
           repliesFound = bgReplies.length;
         }

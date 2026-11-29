@@ -21,6 +21,7 @@ import (
 
 const (
 	autoShareQueueKey        = "auto_share_queue_v1"
+	autoShareSkippedKey      = "auto_share_skipped_v1"
 	autoShareMaxItems        = 80
 	autoShareMaxHistoryBatch = 30
 )
@@ -38,6 +39,7 @@ type AutoShareItem struct {
 	Reason      string `json:"reason,omitempty"`
 	URL         string `json:"url,omitempty"`
 	Historical  bool   `json:"historical,omitempty"`
+	UserSkipped bool   `json:"userSkipped,omitempty"`
 	CreatedAt   int64  `json:"createdAt"`
 	ScheduledAt int64  `json:"scheduledAt,omitempty"`
 	PublishedAt int64  `json:"publishedAt,omitempty"`
@@ -58,16 +60,22 @@ type autoShareManager struct {
 	loaded            bool
 	closed            bool
 	items             []AutoShareItem
+	userSkipped       map[string]bool // "kind:targetId" explicitly skipped by user; survives clear-history
 	timers            map[string]*time.Timer
 	publishSem        chan struct{}
 	testDelayOverride *time.Duration // tests only; production always uses 30s
 }
 
+func autoShareSkipKey(kind, targetID string) string {
+	return kind + ":" + targetID
+}
+
 func (s *Server) ensureAutoShare() *autoShareManager {
 	if s.autoShare == nil {
 		s.autoShare = &autoShareManager{
-			timers:     map[string]*time.Timer{},
-			publishSem: make(chan struct{}, 1),
+			userSkipped: map[string]bool{},
+			timers:      map[string]*time.Timer{},
+			publishSem:  make(chan struct{}, 1),
 		}
 	}
 	m := s.autoShare
@@ -77,6 +85,9 @@ func (s *Server) ensureAutoShare() *autoShareManager {
 		return m
 	}
 	m.loaded = true
+	if m.userSkipped == nil {
+		m.userSkipped = map[string]bool{}
+	}
 	if m.timers == nil {
 		m.timers = map[string]*time.Timer{}
 	}
@@ -84,6 +95,14 @@ func (s *Server) ensureAutoShare() *autoShareManager {
 		m.publishSem = make(chan struct{}, 1)
 	}
 	if s.DB != nil {
+		var savedSkipped map[string]bool
+		if err := s.DB.GetKV(autoShareSkippedKey, &savedSkipped); err == nil && len(savedSkipped) > 0 {
+			for k, v := range savedSkipped {
+				if v {
+					m.userSkipped[k] = true
+				}
+			}
+		}
 		var saved []AutoShareItem
 		if err := s.DB.GetKV(autoShareQueueKey, &saved); err == nil && len(saved) > 0 {
 			dirty := false
@@ -173,11 +192,29 @@ func (s *Server) CancelPendingAutoShareByKinds(kinds []string) {
 }
 
 func (s *Server) autoSharePersistLocked(m *autoShareManager) {
+	// Never evict active pending/publishing items when trimming historical logs (#220).
 	if len(m.items) > autoShareMaxItems {
-		m.items = m.items[:autoShareMaxItems]
+		active := make([]AutoShareItem, 0, len(m.items))
+		finished := make([]AutoShareItem, 0, len(m.items))
+		for _, it := range m.items {
+			if it.Status == "pending" || it.Status == "publishing" {
+				active = append(active, it)
+			} else {
+				finished = append(finished, it)
+			}
+		}
+		keepFinished := autoShareMaxItems - len(active)
+		if keepFinished < 20 {
+			keepFinished = 20
+		}
+		if len(finished) > keepFinished {
+			finished = finished[:keepFinished]
+		}
+		m.items = append(active, finished...)
 	}
 	if s.DB != nil {
 		_ = s.DB.SetKV(autoShareQueueKey, m.items)
+		_ = s.DB.SetKV(autoShareSkippedKey, m.userSkipped)
 	}
 }
 
@@ -250,6 +287,8 @@ func (s *Server) autoShareSkipAll(w http.ResponseWriter, r *http.Request) (any, 
 				delete(m.timers, m.items[i].ID)
 			}
 			m.items[i].Status = "canceled"
+			m.items[i].UserSkipped = true
+			m.userSkipped[autoShareSkipKey(m.items[i].Kind, m.items[i].TargetID)] = true
 			m.items[i].Reason = "已批量跳过"
 			m.items[i].ScheduledAt = 0
 		}
@@ -259,6 +298,19 @@ func (s *Server) autoShareSkipAll(w http.ResponseWriter, r *http.Request) (any, 
 	m.mu.Unlock()
 	s.Emit("auto_share", snap)
 	return snap, nil
+}
+
+func (s *Server) autoShareScanNow(w http.ResponseWriter, r *http.Request) (any, error) {
+	queued := s.ScanEnabledAutoShareCategories()
+	m := s.ensureAutoShare()
+	m.mu.Lock()
+	snap := s.autoShareSnapshotLocked(m)
+	m.mu.Unlock()
+	return map[string]any{
+		"ok":       true,
+		"queued":   queued,
+		"snapshot": snap,
+	}, nil
 }
 
 func (s *Server) autoShareSkip(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -289,6 +341,8 @@ func (s *Server) autoShareSkip(w http.ResponseWriter, r *http.Request) (any, err
 		delete(m.timers, id)
 	}
 	m.items[idx].Status = "canceled"
+	m.items[idx].UserSkipped = true
+	m.userSkipped[autoShareSkipKey(m.items[idx].Kind, m.items[idx].TargetID)] = true
 	m.items[idx].Reason = "已手动跳过"
 	m.items[idx].ScheduledAt = 0
 	s.autoSharePersistLocked(m)
@@ -364,6 +418,8 @@ func (s *Server) autoShareRetry(w http.ResponseWriter, r *http.Request) (any, er
 	}
 	if m.items[idx].Status == "failed" || m.items[idx].Status == "canceled" || m.items[idx].Status == "skipped" {
 		m.items[idx].Status = "pending"
+		m.items[idx].UserSkipped = false
+		delete(m.userSkipped, autoShareSkipKey(m.items[idx].Kind, m.items[idx].TargetID))
 		m.items[idx].Reason = ""
 		m.items[idx].ScheduledAt = 0
 		s.autoSharePersistLocked(m)
@@ -673,13 +729,66 @@ func (s *Server) executeAutoShareItem(ctx context.Context, id string, returnErr 
 	}
 	s.autoSharePersistLocked(m)
 	snapDone := s.autoShareSnapshotLocked(m)
+	kindRemainingPending := false
+	for _, it := range m.items {
+		if it.Kind == item.Kind && (it.Status == "pending" || it.Status == "publishing") {
+			kindRemainingPending = true
+			break
+		}
+	}
+	closed := m.closed
 	m.mu.Unlock()
 	s.Emit("auto_share", snapDone)
+
+	// Automatically drain the next wave of historical items once the current wave finishes (#220).
+	if !closed && err == nil && skippedReason == "" && item.Historical && !kindRemainingPending {
+		if s.isAutoShareKindEnabled(item.Kind) {
+			go s.ScanHistoricalAutoShare([]string{item.Kind})
+		}
+	}
 
 	if returnErr {
 		return err
 	}
 	return nil
+}
+
+func (s *Server) isAutoShareKindEnabled(kind string) bool {
+	cfg := settings.NormalizeAutoShare(settings.Get().AutoShare)
+	switch kind {
+	case "work":
+		return cfg.Works.Enabled
+	case "inspiration":
+		return cfg.Inspirations.Enabled
+	case "style":
+		return cfg.Styles.Enabled
+	case "layout":
+		return cfg.Layouts.Enabled
+	default:
+		return false
+	}
+}
+
+// ScanEnabledAutoShareCategories scans all categories currently turned ON (#220).
+func (s *Server) ScanEnabledAutoShareCategories() int {
+	cfg := settings.NormalizeAutoShare(settings.Get().AutoShare)
+	var kinds []string
+	if cfg.Works.Enabled {
+		kinds = append(kinds, "work")
+	}
+	if cfg.Inspirations.Enabled {
+		kinds = append(kinds, "inspiration")
+	}
+	if cfg.Styles.Enabled {
+		kinds = append(kinds, "style")
+	}
+	if cfg.Layouts.Enabled {
+		kinds = append(kinds, "layout")
+	}
+	if len(kinds) == 0 {
+		return 0
+	}
+	return s.ScanHistoricalAutoShare(kinds)
 }
 
 func compactAutoShareError(err error) string {
@@ -876,8 +985,14 @@ func (s *Server) collectHistoricalEligible(kind string) []AutoShareItem {
 	seenTargets := map[string]bool{}
 	m.mu.Lock()
 	for _, it := range m.items {
-		if it.Kind == kind && (it.Status == "pending" || it.Status == "publishing" || it.Status == "published" || it.Status == "canceled") {
+		if it.Kind == kind && (it.Status == "pending" || it.Status == "publishing" || it.Status == "published" || it.UserSkipped) {
 			seenTargets[it.TargetID] = true
+		}
+	}
+	prefix := kind + ":"
+	for k, v := range m.userSkipped {
+		if v && strings.HasPrefix(k, prefix) {
+			seenTargets[strings.TrimPrefix(k, prefix)] = true
 		}
 	}
 	m.mu.Unlock()

@@ -209,10 +209,13 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 			return
 		case <-t.C:
 		}
-		if s.Site != nil && s.Site.LoggedIn() && settings.Get().AutoSyncResources {
-			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			defer cancel()
-			_, _ = s.syncResourcesInternal(cctx)
+		if s.Site != nil && s.Site.LoggedIn() {
+			if settings.Get().AutoSyncResources {
+				cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				_, _ = s.syncResourcesInternal(cctx)
+				cancel()
+			}
+			s.ScanEnabledAutoShareCategories()
 		}
 	}()
 	// Background non-blocking check for built-in Handraw Skill updates.

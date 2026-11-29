@@ -295,6 +295,26 @@ function renderAutoSharePopoverBody(popEl, snap) {
       )
     ),
     el("div", { class: "as-pop-head-actions" },
+      isAnyAutoOn && pendingCount === 0 ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "扫描已开启栏目中尚未发布的历史内容",
+        onClick: async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          btn.textContent = "扫描中…";
+          try {
+            const res = await api("POST", "/api/auto-share/scan", {});
+            if (res?.snapshot) applySnapshot(res.snapshot);
+            const q = Number(res?.queued || 0);
+            toast(q > 0 ? `已扫描到 ${q} 条未发布内容，进入 30 秒缓冲队列` : "已开启栏目下的合规内容均已发布");
+          } catch (e) {
+            toast(e.message || "扫描失败");
+            btn.disabled = false;
+            btn.textContent = "扫描未发布";
+          }
+        },
+      }, "扫描未发布") : null,
       pendingCount > 1 ? el("button", {
         type: "button",
         class: "btn btn-sm",

@@ -385,6 +385,7 @@ func (s *Server) tryExchangeDevice(ctx context.Context, deviceCode string) (bool
 	}
 	go func() {
 		_, _ = s.syncResourcesInternal(context.Background())
+		s.ScanEnabledAutoShareCategories()
 	}()
 	return true, 0
 }

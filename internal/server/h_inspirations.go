@@ -1436,10 +1436,15 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 		go func(it inspirationItem) {
 			cctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
+			finalItem := it
 			if org, err := s.organizeInspirationItem(cctx, it); err == nil {
+				finalItem = org
 				s.Emit("inspirations", map[string]any{"updated": true, "organized": true, "id": org.ID})
 			}
+			s.MaybeScheduleInspirationAutoShare(finalItem, false, 0)
 		}(item)
+	} else {
+		s.MaybeScheduleInspirationAutoShare(item, false, 0)
 	}
 	resp := map[string]any{"ok": true, "item": item}
 	if imageWarning != "" {
@@ -1674,6 +1679,7 @@ func (s *Server) inspirationsOrganize(w http.ResponseWriter, r *http.Request) (a
 		return nil, bad(err.Error())
 	}
 	s.Emit("inspirations", map[string]any{"updated": true, "organized": true, "id": org.ID})
+	s.MaybeScheduleInspirationAutoShare(org, false, 0)
 	return map[string]any{"ok": true, "item": org}, nil
 }
 

@@ -391,4 +391,81 @@ func TestAutoShareQueueLifecycleHistoryScanAndGuardrails(t *testing.T) {
 	if len(snapCleared.Items) != 0 {
 		t.Fatalf("expected 0 items after clearing finished history, got %+v", snapCleared.Items)
 	}
+
+	// Historical inspiration scan via POST /api/auto-share/scan + UserSkipped vs restart-canceled (#220).
+	longDelay := 30 * time.Second
+	srv.ensureAutoShare().testDelayOverride = &longDelay
+	_, err := srv.saveInspiration("insp_hist_x1", inspirationData{
+		Title:     "历史 X 灵感",
+		ImagePath: imgPath,
+		Prompt:    "editorial hand-drawn poster of cozy teahouse",
+		Source:    "x",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rrScan := doReq(t, h, srv.Token, http.MethodPost, "/api/auto-share/scan", map[string]any{})
+	if rrScan.Code != http.StatusOK {
+		t.Fatalf("POST /api/auto-share/scan failed: %d %s", rrScan.Code, rrScan.Body.String())
+	}
+	var scanRes struct {
+		Queued   int               `json:"queued"`
+		Snapshot AutoShareSnapshot `json:"snapshot"`
+	}
+	_ = json.Unmarshal(rrScan.Body.Bytes(), &scanRes)
+	if scanRes.Queued < 1 {
+		t.Fatalf("expected scan to queue historical inspiration, got queued=%d items=%+v", scanRes.Queued, scanRes.Snapshot.Items)
+	}
+	var histInspQueueID string
+	for _, it := range scanRes.Snapshot.Items {
+		if it.Kind == "inspiration" && it.TargetID == "insp_hist_x1" && it.Status == "pending" {
+			histInspQueueID = it.ID
+		}
+	}
+	if histInspQueueID == "" {
+		t.Fatalf("expected insp_hist_x1 queued as pending, got %+v", scanRes.Snapshot.Items)
+	}
+	// User explicitly skips it -> subsequent scan MUST respect UserSkipped and not re-queue it.
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/auto-share/"+histInspQueueID+"/skip", map[string]any{})
+	rrScan2 := doReq(t, h, srv.Token, http.MethodPost, "/api/auto-share/scan", map[string]any{})
+	var scanRes2 struct {
+		Queued int `json:"queued"`
+	}
+	_ = json.Unmarshal(rrScan2.Body.Bytes(), &scanRes2)
+	for _, it := range srv.collectHistoricalEligible("inspiration") {
+		if it.TargetID == "insp_hist_x1" {
+			t.Fatalf("explicitly user-skipped inspiration must not be re-eligible")
+		}
+	}
+
+	// Chrome Clipper POST /api/inspirations/clip must also schedule auto-publish (#220).
+	clipDataURL := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+	clipRec := doReq(t, h, srv.Token, http.MethodPost, "/api/inspirations/clip", map[string]any{
+		"title":        "Chrome 剪藏灵感",
+		"imageDataUrl": clipDataURL,
+		"prompt":       "watercolor sketch of autumn alley",
+		"sourceUrl":    "https://x.com/example/status/123",
+		"autoOrganize": false,
+	})
+	if clipRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/inspirations/clip failed: %d %s", clipRec.Code, clipRec.Body.String())
+	}
+	var clipOut struct {
+		Item struct {
+			ID string `json:"id"`
+		} `json:"item"`
+	}
+	_ = json.Unmarshal(clipRec.Body.Bytes(), &clipOut)
+	rrAfterClip := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
+	var snapAfterClip AutoShareSnapshot
+	_ = json.Unmarshal(rrAfterClip.Body.Bytes(), &snapAfterClip)
+	foundClipped := false
+	for _, it := range snapAfterClip.Items {
+		if it.Kind == "inspiration" && it.TargetID == clipOut.Item.ID && it.Status == "pending" {
+			foundClipped = true
+		}
+	}
+	if !foundClipped {
+		t.Fatalf("expected Chrome-clipped inspiration %q to be scheduled for auto-publish, items=%+v", clipOut.Item.ID, snapAfterClip.Items)
+	}
 }

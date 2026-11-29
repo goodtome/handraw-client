@@ -53,6 +53,7 @@ type Spec struct {
 	RequestID  string            `json:"requestId,omitempty"`
 	QuoteID    string            `json:"quoteId,omitempty"`
 	QuoteIndex int               `json:"quoteIndex,omitempty"`
+	RemoteURL  string            `json:"remoteUrl,omitempty"`
 	Extra      map[string]string `json:"extra,omitempty"`
 }
 
@@ -1078,8 +1079,18 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 	if err != nil {
 		return nil, 0, fmt.Errorf("下载网站生成的图片失败：%w", err)
 	}
+	imgFields := map[string]any{}
 	if res.FinalPrompt != "" {
-		_ = m.DB.UpdateImage(im.ID, map[string]any{"prompt": res.FinalPrompt})
+		imgFields["prompt"] = res.FinalPrompt
+	}
+	if remoteURL := strings.TrimSpace(res.Images[0]); remoteURL != "" && spec.RemoteURL != remoteURL {
+		spec.RemoteURL = remoteURL
+		if rawMeta, mErr := json.Marshal(spec); mErr == nil {
+			imgFields["meta"] = json.RawMessage(rawMeta)
+		}
+	}
+	if len(imgFields) > 0 {
+		_ = m.DB.UpdateImage(im.ID, imgFields)
 	}
 	runFields := map[string]any{}
 	if rem := firstNonEmptyStr(res.GenID, res.TaskID); rem != "" {

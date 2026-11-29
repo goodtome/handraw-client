@@ -725,11 +725,13 @@ func (s *Server) siteHistoryDownload(w http.ResponseWriter, r *http.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		metaBytes, _ := json.Marshal(map[string]any{"remoteUrl": strings.TrimSpace(imgURL)})
 		im := store.Image{
 			ID:     jobs.NewID("img"),
 			Idx:    i,
 			Status: "done",
 			Prompt: body.Prompt,
+			Meta:   json.RawMessage(metaBytes),
 		}
 		fp := filepath.Join(dir, imgName(i, data))
 		if err := os.WriteFile(fp, data, 0o644); err != nil {

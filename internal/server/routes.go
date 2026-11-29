@@ -177,6 +177,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/works/{id}", s.h(s.workDelete))
 	m.HandleFunc("POST /api/works/{id}/publish", s.h(s.workPublish))
 	m.HandleFunc("POST /api/works/{id}/export", s.h(s.workExport))
+	m.HandleFunc("POST /api/works/{id}/refetch", s.h(s.workRefetch))
 	m.HandleFunc("POST /api/works/{id}/reveal", s.h(s.workReveal))
 	m.HandleFunc("POST /api/images/{id}/retry", s.h(s.imageRetry))
 	m.HandleFunc("POST /api/images/{id}/cancel", s.h(s.imageCancel))

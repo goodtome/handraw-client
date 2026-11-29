@@ -10,7 +10,14 @@ const state = {
   mode: "",
   starred: false,
   published: "",
+  imgRev: 0,
 };
+
+function versionedLocalImg(path, rev = state.imgRev) {
+  const base = localImg(path);
+  if (!rev || base.startsWith("data:")) return base;
+  return `${base}${base.includes("?") ? "&" : "?"}v=${rev}`;
+}
 
 export async function renderWorks(root, ctx, params = {}) {
   if (params.tab) state.tab = params.tab;
@@ -119,7 +126,7 @@ async function drawLocal(stage, ctx, root) {
     items.forEach((run) => {
       const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
       const im = doneImgs[0];
-      const src = im.thumb ? localImg(im.thumb) : localImg(im.path);
+      const src = versionedLocalImg(im.thumb || im.path);
       let runMeta = {};
       try { runMeta = typeof run.meta === "string" ? JSON.parse(run.meta) : (run.meta || {}); } catch {}
       const isDirectCard = Boolean(runMeta.directPrompt);
@@ -142,6 +149,11 @@ async function drawLocal(stage, ctx, root) {
   const unsub = onEvent((msg) => {
     if (!root.isConnected || state.tab !== "local") {
       unsub();
+      return;
+    }
+    if (msg.type === "work_updated") {
+      state.imgRev = Date.now();
+      loadGrid();
       return;
     }
     if (msg.type === "job" || msg.type === "run" || msg.type === "work_published") loadGrid();
@@ -230,7 +242,7 @@ async function openRunDetail(runId, ctx, onChanged) {
   }
   const run = detail.run;
   const versions = detail.versions || [];
-  const doneImages = (run.images || []).filter((i) => i.status === "done" && i.path);
+  let doneImages = (run.images || []).filter((i) => i.status === "done" && i.path);
   const doneVersions = versions.filter((v) => v.id === run.id || v.status === "done");
   const fallbackRec = parseRunRecipe(run);
   const rr = detail.resolvedRecipe || {};
@@ -364,15 +376,39 @@ async function openRunDetail(runId, ctx, onChanged) {
     zoomBtn
   );
 
-  const heroImg = el("img", { class: "wd-hero-img", alt: run.title || "作品预览" });
-  const emptyHero = el("div", { class: "muted" }, "暂无已完成图片");
-  const prevBtn = el("button", { type: "button", class: "wd-nav-btn is-prev", "aria-label": "上一张" }, "‹");
-  const nextBtn = el("button", { type: "button", class: "wd-nav-btn is-next", "aria-label": "下一张" }, "›");
-  const canvasWrap = el("div", { class: "wd-canvas-wrap" },
-    doneImages.length ? heroImg : emptyHero,
-    doneImages.length > 1 ? prevBtn : null,
-    doneImages.length > 1 ? nextBtn : null
+  const heroImg = el("img", { class: "wd-hero-img", alt: run.title || "作品预览", hidden: !doneImages.length });
+  const emptyHero = el("div", { class: "muted", hidden: Boolean(doneImages.length) }, "暂无已完成图片");
+  const brokenRefetchBtn = el("button", { type: "button", class: "btn btn-sm btn-primary", "data-refetch-action": "current" }, "🔄 重新拉取当前图片");
+  const brokenCard = el("div", { class: "wd-broken-card", hidden: true },
+    el("div", { class: "wd-broken-ico", "aria-hidden": "true" }, "🖼"),
+    el("strong", null, "本地图片文件已缺失或损坏"),
+    el("span", { class: "muted", style: { fontSize: "12px", textAlign: "center", maxWidth: "280px" } },
+      "若该作品由网站模型生成或已发布到云端，可一键重新拉取原图到本地。"
+    ),
+    brokenRefetchBtn
   );
+  const prevBtn = el("button", { type: "button", class: "wd-nav-btn is-prev", "aria-label": "上一张", hidden: doneImages.length <= 1 }, "‹");
+  const nextBtn = el("button", { type: "button", class: "wd-nav-btn is-next", "aria-label": "下一张", hidden: doneImages.length <= 1 }, "›");
+  const canvasWrap = el("div", { class: "wd-canvas-wrap" },
+    heroImg,
+    emptyHero,
+    brokenCard,
+    prevBtn,
+    nextBtn
+  );
+
+  heroImg.addEventListener("load", () => {
+    heroImg.hidden = false;
+    brokenCard.hidden = true;
+    emptyHero.hidden = true;
+    zoomBtn.hidden = false;
+  });
+  heroImg.addEventListener("error", () => {
+    if (!doneImages.length) return;
+    heroImg.hidden = true;
+    brokenCard.hidden = false;
+    zoomBtn.hidden = true;
+  });
 
   const setZoom = (next) => {
     zoomed = Boolean(next);
@@ -442,6 +478,13 @@ async function openRunDetail(runId, ctx, onChanged) {
     ));
     exportBanner.hidden = false;
   };
+
+  const refetchBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    "data-refetch-action": "all",
+    title: "从云端重新拉取作品原图，修复本地损坏或缺失的图片文件",
+  }, "🔄 重新拉取");
 
   const revealBtn = el("button", {
     type: "button",
@@ -513,19 +556,30 @@ async function openRunDetail(runId, ctx, onChanged) {
 
   const stageDock = el("div", { class: "wd-dock" },
     el("div", { class: "wd-dock-group" },
-      doneImages.length ? copyImgBtn : null,
-      doneImages.length ? editImgBtn : null,
+      copyImgBtn,
+      editImgBtn,
       remixRecipeBtn,
-      doneImages.length ? extractStyleBtn : null,
-      doneImages.length ? extractLayoutBtn : null
+      extractStyleBtn,
+      extractLayoutBtn
     ),
-    el("div", { class: "wd-dock-group" }, revealBtn, exportBtn)
+    el("div", { class: "wd-dock-group" }, refetchBtn, revealBtn, exportBtn)
   );
+  const syncImageActionVisibility = () => {
+    const hasImgs = doneImages.length > 0;
+    copyImgBtn.hidden = !hasImgs;
+    editImgBtn.hidden = !hasImgs;
+    extractStyleBtn.hidden = !hasImgs;
+    extractLayoutBtn.hidden = !hasImgs;
+    prevBtn.hidden = doneImages.length <= 1;
+    nextBtn.hidden = doneImages.length <= 1;
+    filmstripEl.hidden = doneImages.length <= 1;
+  };
+  syncImageActionVisibility();
 
   const stageCol = el("div", { class: "wd-stage" },
     stageTop,
     canvasWrap,
-    doneImages.length > 1 ? filmstripEl : null,
+    filmstripEl,
     exportBanner,
     stageDock
   );
@@ -865,7 +919,7 @@ async function openRunDetail(runId, ctx, onChanged) {
         "aria-label": `查看第 ${idx + 1} 张图`,
         onClick: () => selectImage(idx),
       },
-        el("img", { src: localImg(im.thumb || im.path), alt: `#${idx + 1}` }),
+        el("img", { src: versionedLocalImg(im.thumb || im.path), alt: `#${idx + 1}` }),
         activeTab === "publish" ? pickBtn : null
       );
       filmstripEl.appendChild(thumb);
@@ -876,7 +930,10 @@ async function openRunDetail(runId, ctx, onChanged) {
     if (!doneImages.length) return;
     activeIdx = ((idx % doneImages.length) + doneImages.length) % doneImages.length;
     const im = doneImages[activeIdx];
-    heroImg.src = localImg(im.path);
+    brokenCard.hidden = true;
+    emptyHero.hidden = true;
+    heroImg.hidden = false;
+    heroImg.src = versionedLocalImg(im.path);
     heroImg.alt = `${run.title || "作品"} #${activeIdx + 1}`;
     setZoom(false);
     const dim = im.width && im.height ? ` · ${im.width}×${im.height}` : "";
@@ -887,6 +944,50 @@ async function openRunDetail(runId, ctx, onChanged) {
       inspPromptIn.value = String(im.prompt).trim();
     }
   };
+
+  let refetchBusy = false;
+  const doRefetch = async (imageId = "") => {
+    if (refetchBusy) return;
+    refetchBusy = true;
+    refetchBtn.disabled = true;
+    brokenRefetchBtn.disabled = true;
+    refetchBtn.textContent = "⏳ 拉取中…";
+    brokenRefetchBtn.textContent = "⏳ 正在重新拉取…";
+    try {
+      const payload = imageId ? { imageId } : {};
+      const res = await api("POST", `/api/works/${encodeURIComponent(run.id)}/refetch`, payload);
+      if (res?.run?.images) {
+        run.images = res.run.images;
+        if (res.run.publishedWorkId) run.publishedWorkId = res.run.publishedWorkId;
+        if (res.run.publishedUrl) run.publishedUrl = res.run.publishedUrl;
+      }
+      doneImages = (run.images || []).filter((i) => i.status === "done" && i.path);
+      doneImages.slice(0, 12).forEach((i) => selectedIds.add(i.id));
+      state.imgRev = Date.now();
+      syncImageActionVisibility();
+      if (doneImages.length) {
+        selectImage(Math.min(activeIdx, doneImages.length - 1));
+      }
+      renderPane();
+      onChanged?.();
+      const cnt = Number(res?.refetchedCount || 0);
+      const failCnt = Number(res?.failedCount || 0);
+      toast(failCnt > 0 ? `已重新拉取 ${cnt} 张原图，另有 ${failCnt} 张拉取失败` : `已重新拉取 ${cnt} 张原图`);
+    } catch (e) {
+      toast(e.message || "重新拉取失败");
+    } finally {
+      refetchBusy = false;
+      refetchBtn.disabled = false;
+      brokenRefetchBtn.disabled = false;
+      refetchBtn.textContent = "🔄 重新拉取";
+      brokenRefetchBtn.textContent = "🔄 重新拉取当前图片";
+    }
+  };
+  refetchBtn.addEventListener("click", () => doRefetch(""));
+  brokenRefetchBtn.addEventListener("click", () => {
+    const cur = doneImages[activeIdx];
+    doRefetch(cur?.id || "");
+  });
 
   prevBtn.addEventListener("click", () => selectImage(activeIdx - 1));
   nextBtn.addEventListener("click", () => selectImage(activeIdx + 1));

@@ -3834,6 +3834,27 @@ dialog::backdrop {
   cursor: zoom-out;
   margin: auto;
 }
+.wd-broken-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 28px;
+  border-radius: 12px;
+  border: 1px dashed var(--line-strong, var(--line));
+  background: color-mix(in srgb, var(--surface) 92%, var(--paper));
+  color: var(--ink);
+  box-shadow: 0 8px 24px rgba(28, 25, 23, 0.06);
+}
+.wd-broken-card[hidden] {
+  display: none;
+}
+.wd-broken-ico {
+  font-size: 28px;
+  opacity: 0.72;
+  line-height: 1;
+}
 .wd-nav-btn {
   position: absolute;
   top: 50%;

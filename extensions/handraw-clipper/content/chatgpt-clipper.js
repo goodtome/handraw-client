@@ -1430,9 +1430,9 @@
     fabBtn = document.createElement("button");
     fabBtn.type = "button";
     fabBtn.className = "fab";
-    fabBtn.title = "解析当前 ChatGPT 页面的提示词与图片组，勾选后批量录入灵感库";
+    fabBtn.title = "解析当前 ChatGPT 页面的提示词与图片组，勾选后批量收入灵感库";
     const fabLabel = document.createElement("span");
-    fabLabel.textContent = "灵感捕获";
+    fabLabel.textContent = "收入灵感库";
     fabBtn.append(createClipperIconEl("fab-ico"), fabLabel);
     fabBtn.addEventListener("click", () => openBatchPicker());
     shadowRoot.appendChild(fabBtn);
@@ -1448,7 +1448,7 @@
     modal.className = "modal";
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");
-    modal.setAttribute("aria-label", "灵感捕获");
+    modal.setAttribute("aria-label", "收入灵感库");
 
     // Header
     const head = document.createElement("div");
@@ -1458,7 +1458,7 @@
     const h2Row = document.createElement("div");
     h2Row.className = "head-title-row";
     const h2 = document.createElement("h2");
-    h2.textContent = "灵感捕获 · ChatGPT 批量录入";
+    h2.textContent = "收入灵感库 · ChatGPT 批量录入";
     h2Row.append(createClipperIconEl("head-ico"), h2);
     subEl = document.createElement("div");
     subEl.className = "head-sub";
@@ -2072,8 +2072,8 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "handraw-cgpt-inline-btn";
-      btn.append(createClipperIconEl("handraw-cgpt-inline-ico"), document.createTextNode("灵感捕获"));
-      btn.title = "打开灵感捕获面板并定位到此组提示词与图片";
+      btn.append(createClipperIconEl("handraw-cgpt-inline-ico"), document.createTextNode("收入灵感库"));
+      btn.title = "打开批量面板并定位到此组提示词与图片";
       btn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();

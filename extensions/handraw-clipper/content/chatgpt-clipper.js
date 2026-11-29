@@ -12,19 +12,32 @@
   const CHATTER_ONLY_RE = /^(好的|没问题|当然|已经为你生成|已为你生成|这是为你生成的|图像已生成|图片已生成|here('?s| is)|i('ve| have) created|sure|done|created the image)[，,。.!！:\s\w\u4e00-\u9fa5]{0,40}$/i;
   const PROMPT_HINT_RE = /(prompt|提示词|咒语|画风|构图|画面|色调|配色|光影|材质|风格|插画|信息图|海报|镜头|景深|手绘|watercolor|illustration|sketchnote|infographic|cinematic|lighting|composition|aspect ratio|--ar\b)/i;
 
+  function extractFileIdFromUrl(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!s) return "";
+    // Support sediment://file_... or file-service://file-...
+    const ptr = s.match(/^(?:sediment|file-service):\/\/([a-zA-Z0-9_-]+)/i);
+    if (ptr) return ptr[1];
+    try {
+      const u = new URL(s, location.href);
+      const qid = u.searchParams.get("id") || u.searchParams.get("file_id") || "";
+      if (qid) return qid;
+      const pm = u.pathname.match(/\/(file[_-][a-zA-Z0-9_-]+)/i);
+      if (pm) return pm[1];
+    } catch {}
+    return "";
+  }
+
   function canonicalImageKey(rawUrl) {
     const s = String(rawUrl || "").trim();
     if (!s) return "";
     if (s.startsWith("data:image/")) {
       return "data:" + s.slice(0, 48) + ":" + s.length;
     }
+    const fid = extractFileIdFromUrl(s);
+    if (fid) return "file:" + fid;
     try {
       const u = new URL(s, location.href);
-      // ChatGPT Estuary URLs identify the underlying file by `id=file_...`
-      if (u.pathname.includes("/estuary/content")) {
-        const fid = u.searchParams.get("id") || u.searchParams.get("file_id") || "";
-        if (fid) return "estuary:" + fid;
-      }
       if (u.pathname.includes("/files/") || u.hostname.includes("oaiusercontent.com")) {
         // Strip volatile SAS signature params so refreshed/duplicate URLs dedup cleanly
         return u.origin + u.pathname;
@@ -93,6 +106,7 @@
       if (!prev) {
         byKey.set(key, {
           key,
+          fileId: extractFileIdFromUrl(src),
           url: src,
           alt,
           width: nw || Math.round(rect.width || 0),
@@ -108,6 +122,7 @@
         if (score > prev.score) {
           byKey.set(key, {
             ...prev,
+            fileId: prev.fileId || extractFileIdFromUrl(src),
             url: src,
             alt: bestAlt,
             width: nw || Math.round(rect.width || 0) || prev.width,
@@ -136,10 +151,27 @@
 
   function readElementCleanText(el) {
     if (!el) return "";
-    const clone = el.cloneNode(true);
-    // Strip UI chrome (buttons, sr-only labels, our own injected buttons, code block toolbars)
-    clone.querySelectorAll('button, [role="button"], .sr-only, [data-handraw-cgpt-ui], svg, style, script').forEach((n) => n.remove());
-    return cleanText(clone.innerText || clone.textContent || "");
+    // Prefer ChatGPT's explicit user message bubble container when present
+    const bubble = el.querySelector?.(".whitespace-pre-wrap");
+    const target = (bubble && (bubble.textContent || "").trim().length >= 4 && el.querySelectorAll?.(".whitespace-pre-wrap").length === 1)
+      ? bubble
+      : el;
+
+    const clone = target.cloneNode(true);
+    // Remove strictly UI chrome, NEVER strip large [role="button"] containers that wrap user prompts
+    clone.querySelectorAll("button, .sr-only, [data-handraw-cgpt-ui], svg, style, script").forEach((n) => n.remove());
+    clone.querySelectorAll('[role="button"]').forEach((n) => {
+      const txt = (n.textContent || "").trim();
+      if (txt.length <= 28 && !n.querySelector("p, pre, code, ul, ol, .whitespace-pre-wrap")) {
+        n.remove();
+      }
+    });
+    // Detached clones can lose visual newlines in textContent; preserve block breaks cleanly
+    clone.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+    clone.querySelectorAll("p, div, li, h1, h2, h3, h4, h5, h6, pre, blockquote").forEach((blk) => {
+      blk.appendChild(document.createTextNode("\n"));
+    });
+    return cleanText(clone.textContent || "");
   }
 
   function extractCodeBlocks(container) {
@@ -224,24 +256,38 @@
   }
 
   function getTurnNodes(root) {
-    const articles = Array.from(root.querySelectorAll('article[data-testid^="conversation-turn-"]'));
-    if (articles.length) {
-      return articles.map((art) => {
-        const roleEl = art.querySelector("[data-message-author-role]");
+    // Match any element tag (article, section, div) used by ChatGPT across UI versions
+    const turnEls = Array.from(root.querySelectorAll('[data-testid^="conversation-turn-"]'));
+    if (turnEls.length) {
+      return turnEls.map((turnEl) => {
+        const roleEl = turnEl.querySelector("[data-message-author-role]");
         const role = roleEl
           ? roleEl.getAttribute("data-message-author-role")
-          : (art.getAttribute("data-turn") || "");
+          : (turnEl.getAttribute("data-turn") || turnEl.querySelector("[data-turn]")?.getAttribute("data-turn") || "");
+        // Keep full turnEl as contentEl so images rendered outside [data-message-author-role]
+        // (e.g. tool output sibling blocks) are still captured inside the same turn.
         return {
-          el: art,
-          contentEl: roleEl || art,
+          el: turnEl,
+          contentEl: turnEl,
+          textEl: roleEl || turnEl,
           role: String(role || "").toLowerCase(),
         };
       });
+    }
+    const dataTurns = Array.from(root.querySelectorAll('[data-turn="user"], [data-turn="assistant"]'));
+    if (dataTurns.length) {
+      return dataTurns.map((node) => ({
+        el: node,
+        contentEl: node,
+        textEl: node.querySelector("[data-message-author-role]") || node,
+        role: String(node.getAttribute("data-turn") || "").toLowerCase(),
+      }));
     }
     const roleNodes = Array.from(root.querySelectorAll("[data-message-author-role]"));
     return roleNodes.map((node) => ({
       el: node,
       contentEl: node,
+      textEl: node,
       role: String(node.getAttribute("data-message-author-role") || "").toLowerCase(),
     }));
   }
@@ -295,7 +341,7 @@
     for (let i = 0; i < turns.length; i++) {
       const t = turns[i];
       if (t.role === "user") {
-        const txt = readElementCleanText(t.contentEl);
+        const txt = readElementCleanText(t.textEl || t.contentEl);
         if (txt) {
           lastUserPrompt = txt;
           if (!isShortFollowup(txt) && txt.length >= 16) {
@@ -305,7 +351,7 @@
         continue;
       }
 
-      if (t.role === "assistant" || !t.role) {
+      if (t.role === "assistant" || t.role === "tool" || !t.role) {
         const images = extractDeduplicatedImages(t.contentEl);
         if (images.length > 0) {
           groupSeq++;
@@ -408,6 +454,397 @@
       });
     }
     return groups;
+  }
+
+  // ---------- In-Page ChatGPT Session API Enrichment (#221) ----------
+  // Reads the logged-in user's own conversation / library JSON from ChatGPT so
+  // prompts are ALWAYS captured even when ChatGPT's DOM hides `image_gen` tool
+  // prompts, changes turn tags, or displays `/library` / `/images` grids.
+
+  let cachedAccessToken = "";
+  let cachedTokenAt = 0;
+
+  async function getChatGPTAccessToken() {
+    if (cachedAccessToken && Date.now() - cachedTokenAt < 5 * 60 * 1000) {
+      return cachedAccessToken;
+    }
+    try {
+      const resp = await fetch("/api/auth/session", { credentials: "include", cache: "no-store" });
+      if (!resp.ok) return "";
+      const data = await resp.json();
+      const tok = String(data?.accessToken || "").trim();
+      if (tok) {
+        cachedAccessToken = tok;
+        cachedTokenAt = Date.now();
+      }
+      return tok;
+    } catch {
+      return "";
+    }
+  }
+
+  async function fetchChatGPTJson(path, token) {
+    const headers = { Accept: "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10000);
+    try {
+      const resp = await fetch(path, {
+        method: "GET",
+        credentials: "include",
+        headers,
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) return null;
+      return await resp.json();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function extractPromptFromToolString(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    // Strip markdown code fence if wrapped
+    const unfenced = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    try {
+      const obj = JSON.parse(unfenced);
+      if (obj && typeof obj === "object") {
+        if (typeof obj.prompt === "string" && obj.prompt.trim()) return cleanText(obj.prompt);
+        if (Array.isArray(obj.prompts) && obj.prompts.length) {
+          const joined = obj.prompts.map((x) => (typeof x === "string" ? x : x?.prompt || "")).filter(Boolean).join("\n\n");
+          if (joined) return cleanText(joined);
+        }
+        if (obj.args && typeof obj.args.prompt === "string" && obj.args.prompt.trim()) {
+          return cleanText(obj.args.prompt);
+        }
+      }
+    } catch {}
+    // Fallback regex for truncated/non-strict JSON tool call text
+    const m = unfenced.match(/"prompt"\s*:\s*"((?:\\.|[^"\\]){8,})"/);
+    if (m) {
+      try {
+        return cleanText(JSON.parse(`"${m[1]}"`));
+      } catch {
+        return cleanText(m[1].replace(/\\n/g, "\n"));
+      }
+    }
+    return "";
+  }
+
+  function extractMessageTextParts(msg) {
+    const content = msg?.content;
+    if (!content) return "";
+    const parts = Array.isArray(content.parts) ? content.parts : [];
+    const texts = [];
+    for (const p of parts) {
+      if (typeof p === "string" && p.trim()) {
+        texts.push(p.trim());
+      } else if (p && typeof p === "object") {
+        if (typeof p.text === "string" && p.text.trim()) texts.push(p.text.trim());
+      }
+    }
+    if (!texts.length && typeof content.text === "string" && content.text.trim()) {
+      texts.push(content.text.trim());
+    }
+    return cleanText(texts.join("\n\n"));
+  }
+
+  function extractMessageImageParts(msg) {
+    const out = [];
+    const content = msg?.content;
+    const parts = Array.isArray(content?.parts) ? content.parts : [];
+    for (const p of parts) {
+      if (!p || typeof p !== "object") continue;
+      const ptr = String(p.asset_pointer || p.image_url || p.url || "").trim();
+      const fid = extractFileIdFromUrl(ptr) || String(p.file_id || "").trim();
+      if (!fid) continue;
+      const metaPrompt = cleanText(
+        p.metadata?.dalle?.prompt ||
+        p.metadata?.image_gen?.prompt ||
+        p.metadata?.generation?.prompt ||
+        p.metadata?.prompt ||
+        ""
+      );
+      out.push({ fileId: fid, prompt: metaPrompt });
+    }
+    return out;
+  }
+
+  function parseConversationMapping(data) {
+    const mapping = data?.mapping;
+    if (!mapping || typeof mapping !== "object") {
+      return { byFileId: new Map(), orderedGroups: [] };
+    }
+
+    // 1. Walk active branch from current_node -> root, then reverse chronologically
+    const orderedIds = [];
+    const visited = new Set();
+    let cur = data.current_node;
+    while (cur && mapping[cur] && !visited.has(cur)) {
+      visited.add(cur);
+      orderedIds.push(cur);
+      cur = mapping[cur].parent;
+    }
+    orderedIds.reverse();
+
+    // 2. Append any unvisited nodes (e.g. regenerated image branches) sorted by create_time
+    const rest = Object.keys(mapping)
+      .filter((id) => !visited.has(id))
+      .sort((a, b) => Number(mapping[a]?.message?.create_time || 0) - Number(mapping[b]?.message?.create_time || 0));
+    const allIds = [...orderedIds, ...rest];
+
+    const byFileId = new Map();
+    const orderedGroups = [];
+    let curUserPrompt = "";
+    let lastDetailedUser = "";
+    let curGenPrompt = "";
+    let curTitle = cleanText(data.title || "");
+
+    for (const nodeId of allIds) {
+      const msg = mapping[nodeId]?.message;
+      if (!msg) continue;
+      const role = String(msg.author?.role || "").toLowerCase();
+      const recipient = String(msg.recipient || "").toLowerCase();
+      const authorName = String(msg.author?.name || "").toLowerCase();
+
+      if (role === "user") {
+        const txt = extractMessageTextParts(msg);
+        if (txt) {
+          curUserPrompt = txt;
+          if (!isShortFollowup(txt) && txt.length >= 16) {
+            lastDetailedUser = txt;
+          }
+          curGenPrompt = "";
+        }
+        continue;
+      }
+
+      // Capture hidden image_gen / dalle.text2im tool call prompt
+      const isImageToolCall =
+        recipient.includes("dalle") ||
+        recipient.includes("image_gen") ||
+        recipient.includes("t2i") ||
+        authorName.includes("dalle") ||
+        authorName.includes("image_gen") ||
+        msg.content?.content_type === "code";
+
+      if (role === "assistant" && isImageToolCall) {
+        const raw = extractMessageTextParts(msg);
+        const extracted = extractPromptFromToolString(raw);
+        if (extracted) {
+          curGenPrompt = extracted;
+        }
+      }
+
+      const metaPrompt = cleanText(
+        msg.metadata?.dalle?.prompt ||
+        msg.metadata?.image_gen?.prompt ||
+        msg.metadata?.generation?.prompt ||
+        ""
+      );
+      if (metaPrompt) {
+        curGenPrompt = metaPrompt;
+      }
+
+      const imgParts = extractMessageImageParts(msg);
+      if (imgParts.length > 0) {
+        const effectiveUser = (isShortFollowup(curUserPrompt) && lastDetailedUser) ? lastDetailedUser : curUserPrompt;
+        const entry = {
+          fileIds: imgParts.map((x) => x.fileId),
+          userPrompt: effectiveUser,
+          genPrompt: imgParts.find((x) => x.prompt)?.prompt || curGenPrompt,
+          title: curTitle,
+        };
+        orderedGroups.push(entry);
+        for (const ip of imgParts) {
+          byFileId.set(ip.fileId, {
+            userPrompt: effectiveUser,
+            genPrompt: ip.prompt || curGenPrompt,
+            title: curTitle,
+          });
+        }
+      }
+    }
+
+    return { byFileId, orderedGroups };
+  }
+
+  function extractConversationIdFromUrl(url) {
+    const m = String(url || "").match(/\/c\/([a-zA-Z0-9_-]+)/);
+    return m ? m[1] : "";
+  }
+
+  function applyEnrichedPrompts(groups, apiData) {
+    if (!apiData) return 0;
+    const byFileId = apiData.byFileId || new Map();
+    const orderedGroups = apiData.orderedGroups || [];
+    let updated = 0;
+    let imgGroupIdx = 0;
+
+    for (const g of groups) {
+      if (g.kind !== "image_group") continue;
+      let match = null;
+      for (const im of g.images) {
+        const fid = im.fileId || extractFileIdFromUrl(im.url);
+        if (fid && byFileId.has(fid)) {
+          match = byFileId.get(fid);
+          break;
+        }
+      }
+      if (!match && orderedGroups[imgGroupIdx]) {
+        match = orderedGroups[imgGroupIdx];
+      }
+      imgGroupIdx++;
+      if (!match) continue;
+
+      const nextUser = cleanText(match.userPrompt || "");
+      const nextGen = cleanText(match.genPrompt || "");
+      let changed = false;
+
+      if (nextUser && (!g.userPrompt || nextUser.length > g.userPrompt.length)) {
+        g.userPrompt = nextUser;
+        changed = true;
+      }
+      if (nextGen && (!g.assistantPrompt || nextGen.length > g.assistantPrompt.length)) {
+        g.assistantPrompt = nextGen;
+        changed = true;
+      }
+      if (match.conversationUrl && (!g.sourceUrl || g.sourceUrl === location.href)) {
+        g.sourceUrl = match.conversationUrl;
+      }
+
+      if (changed && !g.userEdited) {
+        if (!cleanText(g.prompt)) {
+          if (g.assistantPrompt && (!g.userPrompt || g.assistantPrompt.length > g.userPrompt.length * 1.4)) {
+            g.promptMode = "assistant";
+            g.prompt = g.assistantPrompt;
+          } else if (g.userPrompt) {
+            g.promptMode = "user";
+            g.prompt = g.userPrompt;
+          } else if (g.assistantPrompt) {
+            g.promptMode = "assistant";
+            g.prompt = g.assistantPrompt;
+          }
+        } else if (g.promptMode === "user" && g.userPrompt && g.userPrompt.length > g.prompt.length) {
+          g.prompt = g.userPrompt;
+        } else if (g.promptMode === "assistant" && g.assistantPrompt && g.assistantPrompt.length > g.prompt.length) {
+          g.prompt = g.assistantPrompt;
+        }
+        if (!g.titleEdited && cleanText(g.prompt)) {
+          g.title = deriveTitle(g.prompt, g.title);
+        }
+        updated++;
+      } else if (changed) {
+        updated++;
+      }
+    }
+    return updated;
+  }
+
+  async function enrichGroupsFromChatGPTAPI(groups, seqToken) {
+    const hasImgGroups = groups.some((g) => g.kind === "image_group");
+    if (!hasImgGroups) return;
+
+    const token = await getChatGPTAccessToken();
+    const convId = extractConversationIdFromUrl(location.href);
+
+    if (convId) {
+      const convData = await fetchChatGPTJson(`/backend-api/conversation/${encodeURIComponent(convId)}`, token);
+      if (seqToken !== enrichSeq || !convData) return;
+      const parsed = parseConversationMapping(convData);
+      const changed = applyEnrichedPrompts(groups, parsed);
+      if (changed > 0) {
+        updateHeaderStats();
+        renderGroupList();
+        updateFooterSummary();
+      }
+      return;
+    }
+
+    // Library / Images grid page: query ChatGPT recent generated images API
+    const candidates = [
+      "/backend-api/my/recent/image_gen?limit=60",
+      "/backend-api/my/gen_images?limit=60",
+    ];
+    let libItems = [];
+    for (const ep of candidates) {
+      const res = await fetchChatGPTJson(ep, token);
+      if (seqToken !== enrichSeq) return;
+      const arr = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.images) ? res.images : (Array.isArray(res?.data) ? res.data : []));
+      if (arr.length > 0) {
+        libItems = arr;
+        break;
+      }
+    }
+    if (!libItems.length) return;
+
+    const byFileId = new Map();
+    const convIdsToFetch = new Set();
+    const visibleFileIds = new Set();
+    groups.forEach((g) => g.images.forEach((im) => {
+      const fid = im.fileId || extractFileIdFromUrl(im.url);
+      if (fid) visibleFileIds.add(fid);
+    }));
+
+    for (const it of libItems) {
+      const urlFid = extractFileIdFromUrl(it.url || it.image_url || it.asset_pointer || "");
+      const rawFid = String(it.file_id || it.id || "").trim();
+      const fid = urlFid || rawFid;
+      if (!fid) continue;
+      const prompt = cleanText(it.prompt || it.caption || it.description || it.metadata?.prompt || "");
+      const title = cleanText(it.title || "");
+      const cid = String(it.conversation_id || "").trim();
+      const entry = {
+        userPrompt: "",
+        genPrompt: prompt || title,
+        title,
+        conversationUrl: cid ? `${location.origin}/c/${cid}` : "",
+      };
+      byFileId.set(fid, entry);
+      if (rawFid && rawFid !== fid) byFileId.set(rawFid, entry);
+      if (cid && (!prompt || prompt.length < 24) && (!visibleFileIds.size || visibleFileIds.has(fid) || visibleFileIds.has(rawFid))) {
+        convIdsToFetch.add(cid);
+      }
+    }
+
+    // Apply immediate library metadata first
+    let changed = applyEnrichedPrompts(groups, { byFileId, orderedGroups: [] });
+    if (changed > 0 && seqToken === enrichSeq) {
+      updateHeaderStats();
+      renderGroupList();
+      updateFooterSummary();
+    }
+
+    // Then fetch up to 12 referenced conversations (3 concurrent) for exact full prompts
+    const cids = Array.from(convIdsToFetch).slice(0, 12);
+    for (let i = 0; i < cids.length; i += 3) {
+      if (seqToken !== enrichSeq) return;
+      const slice = cids.slice(i, i + 3);
+      const results = await Promise.all(
+        slice.map((cid) => fetchChatGPTJson(`/backend-api/conversation/${encodeURIComponent(cid)}`, token))
+      );
+      if (seqToken !== enrichSeq) return;
+      const batchMap = new Map();
+      results.forEach((convData, idx) => {
+        if (!convData) return;
+        const parsed = parseConversationMapping(convData);
+        const convUrl = `${location.origin}/c/${slice[idx]}`;
+        parsed.byFileId.forEach((info, fid) => {
+          batchMap.set(fid, { ...info, conversationUrl: convUrl });
+        });
+      });
+      if (batchMap.size > 0) {
+        const delta = applyEnrichedPrompts(groups, { byFileId: batchMap, orderedGroups: [] });
+        if (delta > 0) {
+          updateHeaderStats();
+          renderGroupList();
+          updateFooterSummary();
+        }
+      }
+    }
   }
 
   function blobToDataUrl(blob) {
@@ -1301,7 +1738,10 @@
       titleIn.value = g.title;
       titleIn.placeholder = "灵感标题";
       titleIn.disabled = state.importing;
-      titleIn.addEventListener("input", () => { g.title = titleIn.value; });
+      titleIn.addEventListener("input", () => {
+        g.title = titleIn.value;
+        g.titleEdited = true;
+      });
 
       head.append(grpChk, badge, titleIn);
 
@@ -1401,6 +1841,7 @@
       ta.disabled = state.importing;
       ta.addEventListener("input", () => {
         g.prompt = ta.value;
+        g.userEdited = true;
         updateFooterSummary();
       });
 
@@ -1431,6 +1872,8 @@
     }
   }
 
+  let enrichSeq = 0;
+
   function rescanAndRender({ onlyTurnEl = null } = {}) {
     const fresh = scanChatGPTPage(document);
     if (onlyTurnEl) {
@@ -1449,6 +1892,19 @@
     updateFilterButtons();
     renderGroupList();
     updateFooterSummary();
+
+    // Asynchronously enrich prompts from ChatGPT's logged-in conversation/library API
+    // so hidden `image_gen` tool prompts & `/library` grids always get their prompts (#221).
+    const mySeq = ++enrichSeq;
+    const hasMissingOrImg = fresh.some((g) => g.kind === "image_group");
+    if (hasMissingOrImg) {
+      if (subEl) subEl.textContent += " · 正在同步完整提示词…";
+      void enrichGroupsFromChatGPTAPI(fresh, mySeq).finally(() => {
+        if (mySeq === enrichSeq) {
+          updateHeaderStats();
+        }
+      });
+    }
   }
 
   function openBatchPicker(opts = {}) {

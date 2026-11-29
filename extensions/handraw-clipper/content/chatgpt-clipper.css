@@ -8,7 +8,7 @@
 .handraw-cgpt-inline-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   padding: 4px 11px;
   border-radius: 999px;
   border: 1px solid rgba(183, 66, 39, 0.42);
@@ -21,6 +21,14 @@
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.handraw-cgpt-inline-ico {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  display: block;
+  flex-shrink: 0;
 }
 
 .handraw-cgpt-inline-btn:hover {

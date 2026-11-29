@@ -108,7 +108,7 @@ async function sendToLocalClient(cfg, payload) {
       },
       body: JSON.stringify({
         ...payload,
-        autoOrganize: cfg.autoOrganize !== false,
+        autoOrganize: typeof payload.autoOrganize === "boolean" ? payload.autoOrganize : (cfg.autoOrganize !== false),
       }),
       signal: ctrl.signal,
     });

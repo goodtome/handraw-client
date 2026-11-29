@@ -949,7 +949,7 @@
       display: inline-flex;
       align-items: center;
       gap: 7px;
-      padding: 9px 14px;
+      padding: 8px 14px 8px 10px;
       border-radius: 999px;
       border: 1px solid rgba(183, 66, 39, 0.36);
       background: #FFFDF9;
@@ -966,15 +966,18 @@
       background: #F6F3EC;
       transform: translateY(-1px);
     }
-    .fab-badge {
-      display: inline-flex;
+    .fab-ico,
+    .head-ico {
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      display: block;
+      flex-shrink: 0;
+    }
+    .head-title-row {
+      display: flex;
       align-items: center;
-      padding: 1px 7px;
-      border-radius: 999px;
-      background: rgba(183, 66, 39, 0.12);
-      color: #B74227;
-      font-size: 11.5px;
-      font-weight: 700;
+      gap: 8px;
     }
 
     .toast {
@@ -1362,19 +1365,42 @@
     }
   `;
 
+  const FALLBACK_ICON_DATA_URL = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#B74227"/><path d="M10 22l2.6-7.2L20.5 7l4.5 4.5-7.8 7.9L10 22z" fill="#FFFDF9"/><circle cx="22.5" cy="9.5" r="1.8" fill="#F6F3EC"/></svg>'
+  );
+
+  function getClipperIconUrl() {
+    try {
+      if (typeof chrome !== "undefined" && chrome.runtime?.getURL) {
+        return chrome.runtime.getURL("icons/icon-48.png");
+      }
+    } catch {}
+    return FALLBACK_ICON_DATA_URL;
+  }
+
+  function createClipperIconEl(className) {
+    const img = document.createElement("img");
+    img.className = className;
+    img.alt = "";
+    img.src = getClipperIconUrl();
+    img.addEventListener("error", () => {
+      if (img.src !== FALLBACK_ICON_DATA_URL) img.src = FALLBACK_ICON_DATA_URL;
+    });
+    return img;
+  }
+
   const state = {
     groups: [],
     filter: "all", // all | image_group | prompt_only
     importing: false,
     commonTags: "ChatGPT",
     folder: "",
-    autoOrganize: true,
+    autoOrganize: false,
     focusGroupId: null,
   };
 
   let shadowRoot = null;
   let fabBtn = null;
-  let fabBadge = null;
   let backdropEl = null;
   let listEl = null;
   let subEl = null;
@@ -1406,11 +1432,8 @@
     fabBtn.className = "fab";
     fabBtn.title = "解析当前 ChatGPT 页面的提示词与图片组，勾选后批量录入灵感库";
     const fabLabel = document.createElement("span");
-    fabLabel.textContent = "📌 批量抓取灵感";
-    fabBadge = document.createElement("span");
-    fabBadge.className = "fab-badge";
-    fabBadge.textContent = "扫描";
-    fabBtn.append(fabLabel, fabBadge);
+    fabLabel.textContent = "灵感捕获";
+    fabBtn.append(createClipperIconEl("fab-ico"), fabLabel);
     fabBtn.addEventListener("click", () => openBatchPicker());
     shadowRoot.appendChild(fabBtn);
 
@@ -1425,18 +1448,21 @@
     modal.className = "modal";
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");
-    modal.setAttribute("aria-label", "ChatGPT 批量抓取灵感");
+    modal.setAttribute("aria-label", "灵感捕获");
 
     // Header
     const head = document.createElement("div");
     head.className = "head";
     const headTitle = document.createElement("div");
     headTitle.className = "head-title";
+    const h2Row = document.createElement("div");
+    h2Row.className = "head-title-row";
     const h2 = document.createElement("h2");
-    h2.textContent = "📌 手绘风 · ChatGPT 批量灵感抓取";
+    h2.textContent = "灵感捕获 · ChatGPT 批量录入";
+    h2Row.append(createClipperIconEl("head-ico"), h2);
     subEl = document.createElement("div");
     subEl.className = "head-sub";
-    headTitle.append(h2, subEl);
+    headTitle.append(h2Row, subEl);
 
     const headActions = document.createElement("div");
     headActions.className = "head-actions";
@@ -1544,14 +1570,7 @@
     folderIn.addEventListener("input", () => { state.folder = folderIn.value.trim(); });
     folderLabel.appendChild(folderIn);
 
-    const orgLabel = document.createElement("label");
-    const orgChk = document.createElement("input");
-    orgChk.type = "checkbox";
-    orgChk.checked = state.autoOrganize;
-    orgChk.addEventListener("change", () => { state.autoOrganize = orgChk.checked; });
-    orgLabel.append(orgChk, document.createTextNode("AI 自动整理提示词与标签"));
-
-    row2.append(tagsLabel, folderLabel, orgLabel);
+    row2.append(tagsLabel, folderLabel);
     toolbar.append(row1, row2);
 
     // List
@@ -1865,11 +1884,6 @@
     if (subEl) {
       subEl.textContent = `共解析 ${state.groups.length} 组：${imgGroupCnt} 组图文（${totalImgs} 张图）· ${prmOnlyCnt} 条纯提示词`;
     }
-    if (fabBadge) {
-      fabBadge.textContent = state.groups.length > 0
-        ? (totalImgs > 0 ? `${imgGroupCnt} 组 · ${totalImgs} 图` : `${prmOnlyCnt} 条`)
-        : "扫描";
-    }
   }
 
   let enrichSeq = 0;
@@ -2058,10 +2072,8 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "handraw-cgpt-inline-btn";
-      btn.textContent = imgs.length > 1
-        ? `📌 勾选收进手绘风 (${imgs.length}图)`
-        : "📌 收进手绘风灵感库";
-      btn.title = "打开手绘风批量抓取面板并定位到此组提示词与图片";
+      btn.append(createClipperIconEl("handraw-cgpt-inline-ico"), document.createTextNode("灵感捕获"));
+      btn.title = "打开灵感捕获面板并定位到此组提示词与图片";
       btn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -2080,16 +2092,6 @@
       scanTimer = null;
       ensureShadowUI();
       attachInlineTurnButtons();
-      if (!backdropEl || backdropEl.hidden) {
-        const preview = scanChatGPTPage(document);
-        const imgGroups = preview.filter((g) => g.kind === "image_group").length;
-        const totalImgs = preview.reduce((acc, g) => acc + g.images.length, 0);
-        if (fabBadge) {
-          fabBadge.textContent = preview.length > 0
-            ? (totalImgs > 0 ? `${imgGroups} 组 · ${totalImgs} 图` : `${preview.length} 条`)
-            : "扫描";
-        }
-      }
     }, 450);
   }
 

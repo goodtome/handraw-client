@@ -281,6 +281,18 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 					as.Layouts.DefaultPrice = p
 				}
 			}
+			anyCatOn := as.Works.Enabled || as.Inspirations.Enabled || as.Styles.Enabled || as.Layouts.Enabled
+			if body.AutoShare.Enabled == nil {
+				// Keep master switch consistent when toggling individual categories (#220).
+				as.Enabled = anyCatOn
+			} else if !*body.AutoShare.Enabled {
+				// Turning master switch OFF cleanly disables active auto-sharing.
+				as.Enabled = false
+			} else if !anyCatOn {
+				// Turning master switch ON with all categories off defaults works+inspirations on.
+				as.Works.Enabled = true
+				as.Inspirations.Enabled = true
+			}
 			st.AutoShare = settings.NormalizeAutoShare(as)
 		}
 		return nil

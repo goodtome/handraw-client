@@ -165,7 +165,7 @@ export async function renderAtlas(root, ctx, params = {}) {
   const atlasAutoToggle = (state.tab === "styles" || state.tab === "layouts")
     ? createSectionAutoShareToggle({
         kind: state.tab === "styles" ? "style" : "layout",
-        label: state.tab === "styles" ? "同步画风" : "同步图型",
+        label: state.tab === "styles" ? "自动分享画风" : "自动分享图型",
         onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
       })
     : null;
@@ -1316,16 +1316,17 @@ function mineToolbar(actions, reload, hint) {
       el("button", {
         type: "button",
         class: "btn btn-sm",
+        title: "仅同步到自己账号的私有云备份（不会公开发布到社区）",
         onClick: async (e) => {
           const btn = e.currentTarget;
           btn.disabled = true;
           try {
             const r = await api("POST", "/api/mine/sync", {});
-            toast(`已与网站同步：上传 ${r.pushed || 0}，拉取 ${r.pulled || 0}${(r.conflicts || []).length ? "（有冲突，请检查）" : ""}`);
+            toast(`私有备份已同步：上传 ${r.pushed || 0}，拉取 ${r.pulled || 0}${(r.conflicts || []).length ? "（有冲突，请检查）" : ""}`);
             reload();
           } catch (err) { toast(err.message); btn.disabled = false; }
         },
-      }, "☁ 与网站同步")
+      }, "🔄 同步私有备份")
     ),
     hint ? el("span", { class: "muted" }, hint) : null
   );

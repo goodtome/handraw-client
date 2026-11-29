@@ -1331,7 +1331,7 @@ export async function renderSettings(root, ctx, params = {}) {
               toast(err.message);
             }
           },
-        }, "🔄 立即同步自定义画风/图型")
+        }, "🔄 同步私有画风/图型备份")
       ),
       prefStatus
     )

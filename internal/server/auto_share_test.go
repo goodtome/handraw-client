@@ -84,6 +84,43 @@ func TestAutoShareSettingsDefaultsAndValidation(t *testing.T) {
 		snap2.Config.Styles.DefaultPrice != 10 || snap2.Config.Layouts.DefaultPrice != 8 {
 		t.Fatalf("patched autoShare did not persist: %+v", snap2.Config)
 	}
+
+	// Turning master OFF then turning one category ON must auto-enable master (#220).
+	_ = doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
+		"autoShare": map[string]any{
+			"enabled":      false,
+			"works":        map[string]any{"enabled": false},
+			"inspirations": map[string]any{"enabled": false},
+			"styles":       map[string]any{"enabled": false},
+			"layouts":      map[string]any{"enabled": false},
+		},
+	})
+	rrCatOn := doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
+		"autoShare": map[string]any{
+			"works": map[string]any{"enabled": true},
+		},
+	})
+	if rrCatOn.Code != http.StatusOK {
+		t.Fatalf("category enable failed: %d %s", rrCatOn.Code, rrCatOn.Body.String())
+	}
+	rr3 := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
+	var snap3 AutoShareSnapshot
+	_ = json.Unmarshal(rr3.Body.Bytes(), &snap3)
+	if !snap3.Config.Enabled || !snap3.Config.Works.Enabled {
+		t.Fatalf("expected enabling a category to auto-enable master, got %+v", snap3.Config)
+	}
+	// Turning the last enabled category OFF must auto-disable master (#220).
+	_ = doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
+		"autoShare": map[string]any{
+			"works": map[string]any{"enabled": false},
+		},
+	})
+	rr4 := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
+	var snap4 AutoShareSnapshot
+	_ = json.Unmarshal(rr4.Body.Bytes(), &snap4)
+	if snap4.Config.Enabled {
+		t.Fatalf("expected disabling last category to auto-disable master, got %+v", snap4.Config)
+	}
 }
 
 func TestAutoShareQueueLifecycleAndPrivacyGuardrails(t *testing.T) {

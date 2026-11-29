@@ -285,7 +285,7 @@ export async function renderInspirations(root, ctx, params = {}) {
 
   const inspAutoToggle = createSectionAutoShareToggle({
     kind: "inspiration",
-    label: "自动同步",
+    label: "自动分享",
     onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
   });
 

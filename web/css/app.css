@@ -10721,34 +10721,70 @@ dialog.modal.modal-consent {
   font-size: 12px;
   font-weight: 600;
   color: var(--ink);
-  background: var(--paper);
-  gap: 5px;
+  background: var(--surface);
+  border-color: rgba(183, 66, 39, 0.28);
+  gap: 6px;
+  padding: 0 11px;
   position: relative;
+}
+.autoshare-pill:hover {
+  border-color: var(--accent);
+}
+.autoshare-pill.is-idle {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--surface);
+  border-color: rgba(183, 66, 39, 0.26);
+}
+.autoshare-pill.is-on {
+  border-color: rgba(40, 110, 73, 0.45);
+  background: rgba(40, 110, 73, 0.11);
+  color: var(--ink);
 }
 .autoshare-pill.is-active {
   border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-text-strong);
+  background: var(--accent);
+  color: #FFFDF9;
 }
-.autoshare-pill.is-on {
-  border-color: rgba(40, 110, 73, 0.34);
-  background: var(--paper);
-  color: var(--ink);
+.autoshare-pill.is-active .as-top-dot.is-pending {
+  background: #FFFDF9;
 }
 .autoshare-pill.has-error {
   border-color: var(--err);
+  background: rgba(184, 51, 42, 0.11);
   color: var(--err);
 }
-.autoshare-pill.is-idle {
-  color: var(--ink-muted);
-  font-weight: 500;
-}
 .as-top-ico {
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1;
+  color: var(--accent);
+}
+.autoshare-pill.is-on .as-top-ico {
+  color: var(--ok);
+}
+.autoshare-pill.is-active .as-top-ico {
+  color: #FFFDF9;
+}
+.autoshare-pill.has-error .as-top-ico {
+  color: var(--err);
 }
 .as-top-label {
   white-space: nowrap;
+}
+.as-top-state {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  background: var(--surface-2);
+  color: var(--ink-muted);
+}
+.as-top-state.is-on {
+  background: var(--ok);
+  color: #FFFDF9;
 }
 .as-top-dot {
   width: 7px;
@@ -11425,20 +11461,26 @@ html.no-popover .autoshare-popover.is-popover-open {
 }
 .as-sec-toggle.is-off {
   padding: 0 8px 0 11px;
-  gap: 6px;
+  gap: 7px;
   cursor: pointer;
-  color: var(--ink-muted);
+  color: var(--ink);
+  background: var(--surface);
+  border-color: rgba(183, 66, 39, 0.34);
+}
+.as-sec-toggle.is-off .as-sec-ico {
+  color: var(--accent);
 }
 .as-sec-toggle.is-off:hover {
   border-color: var(--accent);
-  color: var(--ink);
-  background: var(--surface);
+  background: var(--accent-soft);
+  color: var(--accent-text-strong);
 }
 .as-sec-toggle.is-on {
-  border-color: rgba(183, 66, 39, 0.34);
+  border-color: var(--accent);
   background: var(--accent-soft);
   padding: 0;
   overflow: hidden;
+  box-shadow: var(--hero-shadow);
 }
 .as-sec-price-btn {
   display: inline-flex;

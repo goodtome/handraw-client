@@ -395,6 +395,71 @@ func (s *Server) autoShareClearHistory(w http.ResponseWriter, r *http.Request) (
 	return snap, nil
 }
 
+func (s *Server) autoShareDeleteItem(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, bad("缺少队列记录 ID")
+	}
+	m := s.ensureAutoShare()
+	m.mu.Lock()
+	kept := make([]AutoShareItem, 0, len(m.items))
+	removed := false
+	for _, it := range m.items {
+		if it.ID == id {
+			if t, ok := m.timers[id]; ok {
+				t.Stop()
+				delete(m.timers, id)
+			}
+			removed = true
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if removed {
+		m.items = kept
+		s.autoSharePersistLocked(m)
+	}
+	snap := s.autoShareSnapshotLocked(m)
+	m.mu.Unlock()
+	if removed {
+		s.Emit("auto_share", snap)
+	}
+	return snap, nil
+}
+
+// RemoveAutoShareByTarget drops any pending/failed queue entries whose local
+// source asset was deleted by the user (#220).
+func (s *Server) RemoveAutoShareByTarget(targetID string) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return
+	}
+	m := s.ensureAutoShare()
+	m.mu.Lock()
+	kept := make([]AutoShareItem, 0, len(m.items))
+	changed := false
+	for _, it := range m.items {
+		if it.TargetID == targetID && (it.Status == "pending" || it.Status == "failed") {
+			if t, ok := m.timers[it.ID]; ok {
+				t.Stop()
+				delete(m.timers, it.ID)
+			}
+			changed = true
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if changed {
+		m.items = kept
+		s.autoSharePersistLocked(m)
+	}
+	snap := s.autoShareSnapshotLocked(m)
+	m.mu.Unlock()
+	if changed {
+		s.Emit("auto_share", snap)
+	}
+}
+
 func validateAutoShareItemPrice(kind string, price int) error {
 	switch kind {
 	case "work":

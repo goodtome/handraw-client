@@ -478,6 +478,27 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
     }
   }
 
+  const canDeleteRow = it.status !== "publishing";
+  const delBtn = canDeleteRow
+    ? el("button", {
+        type: "button",
+        class: "as-row-del-btn",
+        title: "删除这条记录",
+        "aria-label": `删除「${it.title || "未命名"}」记录`,
+        onClick: async (ev) => {
+          ev.stopPropagation();
+          ev.currentTarget.disabled = true;
+          try {
+            const res = await api("DELETE", `/api/auto-share/${encodeURIComponent(it.id)}`);
+            applySnapshot(res);
+          } catch (e) {
+            toast(e.message || "删除记录失败");
+            ev.currentTarget.disabled = false;
+          }
+        },
+      }, "✕")
+    : null;
+
   return el("div", { class: `as-pop-row is-${it.status}` },
     thumbNode,
     el("div", { class: "as-row-main" },
@@ -488,7 +509,7 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
       ),
       statusLine
     ),
-    actions.length ? el("div", { class: "as-row-actions" }, ...actions) : null
+    (actions.length || delBtn) ? el("div", { class: "as-row-actions" }, ...actions, delBtn) : null
   );
 }
 

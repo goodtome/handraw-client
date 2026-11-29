@@ -795,6 +795,7 @@ func (s *Server) mineDelete(w http.ResponseWriter, r *http.Request) (any, error)
 	}
 	needSync := false
 	if doc, err := s.DB.GetDoc(kind, id); err == nil {
+		s.RemoveAutoShareByTarget(id)
 		if doc.RemoteID != "" {
 			doc.Deleted = true
 			doc.Dirty = true

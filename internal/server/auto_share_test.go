@@ -363,6 +363,24 @@ func TestAutoShareQueueLifecycleHistoryScanAndGuardrails(t *testing.T) {
 	}
 	mu.Unlock()
 
+	// Delete single queue entry via DELETE /api/auto-share/{id}.
+	rrListBeforeDel := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
+	var snapBeforeDel AutoShareSnapshot
+	_ = json.Unmarshal(rrListBeforeDel.Body.Bytes(), &snapBeforeDel)
+	if len(snapBeforeDel.Items) == 0 {
+		t.Fatalf("expected non-empty queue before single delete")
+	}
+	delTarget := snapBeforeDel.Items[0].ID
+	rrDelOne := doReq(t, h, srv.Token, http.MethodDelete, "/api/auto-share/"+delTarget, nil)
+	if rrDelOne.Code != http.StatusOK {
+		t.Fatalf("DELETE single item failed: %d %s", rrDelOne.Code, rrDelOne.Body.String())
+	}
+	var snapAfterDel AutoShareSnapshot
+	_ = json.Unmarshal(rrDelOne.Body.Bytes(), &snapAfterDel)
+	if len(snapAfterDel.Items) != len(snapBeforeDel.Items)-1 {
+		t.Fatalf("expected %d items after deleting one, got %d", len(snapBeforeDel.Items)-1, len(snapAfterDel.Items))
+	}
+
 	// Clear history removes completed/skipped items cleanly.
 	rrClear := doReq(t, h, srv.Token, http.MethodDelete, "/api/auto-share/history", nil)
 	if rrClear.Code != http.StatusOK {

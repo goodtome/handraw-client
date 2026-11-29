@@ -2,6 +2,17 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.19 (2026-11-28)
+
+### Features
+- **Opt-In Auto-Publish, Default Pricing & Transparent Queue (#220)**:
+  - Added 4 independent per-section **「自动发布」** switches right in their own headers (`作品`、`灵感库`、`我的画风`、`我的图型`): turning ON prompts for default unlock points (80% creator split) with a live preview of eligible historical items, while turning OFF is a 1-click toggle.
+  - Built a SQLite-backed `AutoShare` scheduler with a fixed 30-second grace countdown (`立即发` / `跳过` / `全部跳过`), automatic privacy guardrail skipping works with uploaded reference images or edit mode, and automatic staggered historical scanning when a section is newly enabled.
+  - Added a persistent topbar Auto-Publish pill with a crisp custom SVG icon and live SSE activity popover (thumbnails, countdowns, direct links, skip reasons, retry, hover-to-delete single entries, auto-cleanup when local items are deleted, and automatic stale-404 resource resync), plus creation-point 「仅本次私有」 micro-pills and an inline countdown ribbon.
+  - Added a one-time first-run onboarding dialog encouraging creators to share works/styles to earn points for unlocking community styles and prompts; removed the redundant manual private-sync button in Atlas in favor of silent background backup sync.
+- **ChatGPT Batch Prompt & Image Group Clipper (#221)**:
+  - Extended the bundled Chrome/Edge Inspiration Clipper extension to capture ChatGPT generated image groups along with their original prompts via DOM + session API enrichment, sending them straight into the local Inspiration Vault (`收入灵感库`).
+
 ## v0.6.18 (2026-11-28)
 
 ### Fixes

@@ -1233,6 +1233,7 @@ func (s *Server) inspirationsDelete(w http.ResponseWriter, r *http.Request) (any
 	if err := s.DB.DeleteDocHard("inspiration", id); err != nil {
 		return nil, err
 	}
+	s.RemoveAutoShareByTarget(id)
 	s.Emit("inspirations", map[string]any{"updated": true, "deleted": id})
 	return okv, nil
 }

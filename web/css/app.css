@@ -11122,6 +11122,36 @@ html.no-popover .autoshare-popover.is-popover-open {
   gap: 4px;
   flex-shrink: 0;
 }
+.as-row-del-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.as-pop-row:hover .as-row-del-btn,
+.as-pop-row:focus-within .as-row-del-btn {
+  opacity: 1;
+}
+.as-row-del-btn:hover {
+  background: rgba(184, 51, 42, 0.1);
+  border-color: rgba(184, 51, 42, 0.25);
+  color: var(--err);
+}
+@media (hover: none) {
+  .as-row-del-btn {
+    opacity: 0.78;
+  }
+}
 .as-mini-btn {
   padding: 3px 8px;
   font-size: 11.5px;

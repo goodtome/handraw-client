@@ -225,6 +225,7 @@ func (s *Server) workDelete(w http.ResponseWriter, r *http.Request) (any, error)
 	if err := s.DB.SoftDeleteRun(id); err != nil {
 		return nil, err
 	}
+	s.RemoveAutoShareByTarget(id)
 	if run.Dir != "" {
 		trash := filepath.Join(settings.Get().WorksDir, ".trash", run.ID)
 		_ = os.MkdirAll(filepath.Dir(trash), 0o755)

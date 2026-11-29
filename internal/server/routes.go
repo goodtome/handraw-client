@@ -229,6 +229,8 @@ func (s *Server) routes() {
 
 	// settings, providers, harnesses, plugins, updates
 	m.HandleFunc("GET /api/auto-share", s.h(s.autoShareList))
+	m.HandleFunc("GET /api/auto-share/scan-preview", s.h(s.autoShareScanPreview))
+	m.HandleFunc("POST /api/auto-share/skip-all", s.h(s.autoShareSkipAll))
 	m.HandleFunc("POST /api/auto-share/{id}/skip", s.h(s.autoShareSkip))
 	m.HandleFunc("POST /api/auto-share/{id}/now", s.h(s.autoSharePublishNow))
 	m.HandleFunc("POST /api/auto-share/{id}/retry", s.h(s.autoShareRetry))

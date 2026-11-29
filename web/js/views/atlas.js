@@ -165,8 +165,7 @@ export async function renderAtlas(root, ctx, params = {}) {
   const atlasAutoToggle = (state.tab === "styles" || state.tab === "layouts")
     ? createSectionAutoShareToggle({
         kind: state.tab === "styles" ? "style" : "layout",
-        label: state.tab === "styles" ? "自动分享画风" : "自动分享图型",
-        onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
+        label: state.tab === "styles" ? "自动发布画风" : "自动发布图型",
       })
     : null;
 
@@ -1309,25 +1308,10 @@ function openAssetDialog({ initial = null, categories = [], defaultKind = "chara
 
 const MINE = "__mine";
 
-// Toolbar shown above the style/layout grid: create + sync with the website.
-function mineToolbar(actions, reload, hint) {
+// Toolbar shown above the style/layout grid (private backup sync runs silently in background #220).
+function mineToolbar(actions, _reload, hint) {
   return el("div", { class: "mine-toolbar" },
-    el("div", { class: "row" }, ...actions,
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        title: "仅同步到自己账号的私有云备份（不会公开发布到社区）",
-        onClick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          try {
-            const r = await api("POST", "/api/mine/sync", {});
-            toast(`私有备份已同步：上传 ${r.pushed || 0}，拉取 ${r.pulled || 0}${(r.conflicts || []).length ? "（有冲突，请检查）" : ""}`);
-            reload();
-          } catch (err) { toast(err.message); btn.disabled = false; }
-        },
-      }, "🔄 同步私有备份")
-    ),
+    el("div", { class: "row" }, ...actions),
     hint ? el("span", { class: "muted" }, hint) : null
   );
 }

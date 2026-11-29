@@ -7,22 +7,25 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/jobs"
+	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/site"
 	"github.com/yang0/handraw-client/internal/store"
 )
 
 const (
-	autoShareQueueKey = "auto_share_queue_v1"
-	autoShareMaxItems = 30
+	autoShareQueueKey        = "auto_share_queue_v1"
+	autoShareMaxItems        = 80
+	autoShareMaxHistoryBatch = 30
 )
 
-// AutoShareItem tracks one asset's opt-in automatic sharing lifecycle (#220).
+// AutoShareItem tracks one asset's opt-in automatic publishing lifecycle (#220).
 type AutoShareItem struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind"`                 // work | inspiration | style | layout
@@ -34,6 +37,7 @@ type AutoShareItem struct {
 	Status      string `json:"status"` // pending | publishing | published | skipped | canceled | failed
 	Reason      string `json:"reason,omitempty"`
 	URL         string `json:"url,omitempty"`
+	Historical  bool   `json:"historical,omitempty"`
 	CreatedAt   int64  `json:"createdAt"`
 	ScheduledAt int64  `json:"scheduledAt,omitempty"`
 	PublishedAt int64  `json:"publishedAt,omitempty"`
@@ -50,16 +54,21 @@ type AutoShareSnapshot struct {
 }
 
 type autoShareManager struct {
-	mu     sync.Mutex
-	loaded bool
-	closed bool
-	items  []AutoShareItem
-	timers map[string]*time.Timer
+	mu                sync.Mutex
+	loaded            bool
+	closed            bool
+	items             []AutoShareItem
+	timers            map[string]*time.Timer
+	publishSem        chan struct{}
+	testDelayOverride *time.Duration // tests only; production always uses 30s
 }
 
 func (s *Server) ensureAutoShare() *autoShareManager {
 	if s.autoShare == nil {
-		s.autoShare = &autoShareManager{timers: map[string]*time.Timer{}}
+		s.autoShare = &autoShareManager{
+			timers:     map[string]*time.Timer{},
+			publishSem: make(chan struct{}, 1),
+		}
 	}
 	m := s.autoShare
 	m.mu.Lock()
@@ -70,6 +79,9 @@ func (s *Server) ensureAutoShare() *autoShareManager {
 	m.loaded = true
 	if m.timers == nil {
 		m.timers = map[string]*time.Timer{}
+	}
+	if m.publishSem == nil {
+		m.publishSem = make(chan struct{}, 1)
 	}
 	if s.DB != nil {
 		var saved []AutoShareItem
@@ -84,7 +96,7 @@ func (s *Server) ensureAutoShare() *autoShareManager {
 					dirty = true
 				case "publishing":
 					saved[i].Status = "failed"
-					saved[i].Reason = "上次退出时同步中断，可点击重试"
+					saved[i].Reason = "上次退出时发布中断，可点击重试"
 					saved[i].ScheduledAt = 0
 					dirty = true
 				}
@@ -115,6 +127,41 @@ func (s *Server) StopAutoShare() {
 		delete(m.timers, id)
 	}
 	m.mu.Unlock()
+}
+
+// CancelPendingAutoShareByKinds cancels any queued countdown items belonging to
+// the specified categories (called when a user turns a category switch OFF).
+func (s *Server) CancelPendingAutoShareByKinds(kinds []string) {
+	if len(kinds) == 0 {
+		return
+	}
+	want := map[string]bool{}
+	for _, k := range kinds {
+		want[k] = true
+	}
+	m := s.ensureAutoShare()
+	m.mu.Lock()
+	changed := false
+	for i := range m.items {
+		if m.items[i].Status == "pending" && want[m.items[i].Kind] {
+			if t, ok := m.timers[m.items[i].ID]; ok {
+				t.Stop()
+				delete(m.timers, m.items[i].ID)
+			}
+			m.items[i].Status = "canceled"
+			m.items[i].Reason = "已关闭该栏目自动发布"
+			m.items[i].ScheduledAt = 0
+			changed = true
+		}
+	}
+	if changed {
+		s.autoSharePersistLocked(m)
+	}
+	snap := s.autoShareSnapshotLocked(m)
+	m.mu.Unlock()
+	if changed {
+		s.Emit("auto_share", snap)
+	}
 }
 
 func (s *Server) autoSharePersistLocked(m *autoShareManager) {
@@ -150,7 +197,7 @@ func (s *Server) autoShareSnapshotLocked(m *autoShareManager) AutoShareSnapshot 
 	}
 }
 
-// EmitAutoShareSnapshot pushes the current auto-share config and activity list over SSE.
+// EmitAutoShareSnapshot pushes the current auto-publish config and activity list over SSE.
 func (s *Server) EmitAutoShareSnapshot() {
 	m := s.ensureAutoShare()
 	m.mu.Lock()
@@ -164,6 +211,45 @@ func (s *Server) autoShareList(w http.ResponseWriter, r *http.Request) (any, err
 	m.mu.Lock()
 	snap := s.autoShareSnapshotLocked(m)
 	m.mu.Unlock()
+	return snap, nil
+}
+
+func (s *Server) autoShareScanPreview(w http.ResponseWriter, r *http.Request) (any, error) {
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if kind != "" {
+		return map[string]any{
+			"kind":          kind,
+			"eligibleCount": len(s.collectHistoricalEligible(kind)),
+		}, nil
+	}
+	return map[string]any{
+		"counts": map[string]int{
+			"work":        len(s.collectHistoricalEligible("work")),
+			"inspiration": len(s.collectHistoricalEligible("inspiration")),
+			"style":       len(s.collectHistoricalEligible("style")),
+			"layout":      len(s.collectHistoricalEligible("layout")),
+		},
+	}, nil
+}
+
+func (s *Server) autoShareSkipAll(w http.ResponseWriter, r *http.Request) (any, error) {
+	m := s.ensureAutoShare()
+	m.mu.Lock()
+	for i := range m.items {
+		if m.items[i].Status == "pending" {
+			if t, ok := m.timers[m.items[i].ID]; ok {
+				t.Stop()
+				delete(m.timers, m.items[i].ID)
+			}
+			m.items[i].Status = "canceled"
+			m.items[i].Reason = "已批量跳过"
+			m.items[i].ScheduledAt = 0
+		}
+	}
+	s.autoSharePersistLocked(m)
+	snap := s.autoShareSnapshotLocked(m)
+	m.mu.Unlock()
+	s.Emit("auto_share", snap)
 	return snap, nil
 }
 
@@ -183,7 +269,7 @@ func (s *Server) autoShareSkip(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	if idx < 0 {
 		m.mu.Unlock()
-		return nil, bad("找不到该自动分享记录")
+		return nil, bad("找不到该自动发布记录")
 	}
 	if m.items[idx].Status != "pending" {
 		snap := s.autoShareSnapshotLocked(m)
@@ -259,7 +345,7 @@ func (s *Server) autoShareRetry(w http.ResponseWriter, r *http.Request) (any, er
 	}
 	if idx < 0 {
 		m.mu.Unlock()
-		return nil, bad("找不到该自动分享记录")
+		return nil, bad("找不到该自动发布记录")
 	}
 	if body.Price > 0 {
 		if err := validateAutoShareItemPrice(m.items[idx].Kind, body.Price); err != nil {
@@ -305,15 +391,15 @@ func validateAutoShareItemPrice(kind string, price int) error {
 	switch kind {
 	case "work":
 		if !settings.ValidWorkPrice(price) {
-			return errors.New("社区作品积分须为 1 / 2 / 3 / 5 / 10 / 20 之一")
+			return errors.New("作品积分须为 1 / 2 / 3 / 5 / 10 / 20 之一")
 		}
 	case "inspiration":
 		if price < 1 || price > 20 {
-			return errors.New("社区灵感积分须在 1~20 之间")
+			return errors.New("灵感库积分须在 1~20 之间")
 		}
 	case "style", "layout":
 		if price < 1 || price > 500 {
-			return errors.New("画风与图型积分须在 1~500 之间")
+			return errors.New("我的画风与图型积分须在 1~500 之间")
 		}
 	}
 	return nil
@@ -330,6 +416,15 @@ func localThumbURL(path string) string {
 	return "/files/local?path=" + url.QueryEscape(p)
 }
 
+func fileExistsNonEmpty(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
 func (s *Server) recordAutoShareSkipped(item AutoShareItem, reason string) {
 	m := s.ensureAutoShare()
 	now := time.Now().UnixMilli()
@@ -340,7 +435,6 @@ func (s *Server) recordAutoShareSkipped(item AutoShareItem, reason string) {
 	item.ScheduledAt = 0
 
 	m.mu.Lock()
-	// Avoid duplicating an identical skipped/pending record for the same target.
 	for i := range m.items {
 		if m.items[i].Kind == item.Kind && m.items[i].TargetID == item.TargetID &&
 			(m.items[i].Status == "pending" || m.items[i].Status == "publishing" || m.items[i].Status == "published") {
@@ -355,23 +449,19 @@ func (s *Server) recordAutoShareSkipped(item AutoShareItem, reason string) {
 	s.Emit("auto_share", snap)
 }
 
-func (s *Server) enqueueAutoShare(item AutoShareItem, delaySec int) string {
-	m := s.ensureAutoShare()
-	now := time.Now()
-	nowMs := now.UnixMilli()
-	item.ID = jobs.NewID("as")
-	item.Status = "pending"
-	item.Reason = ""
-	item.CreatedAt = nowMs
-	if delaySec < 0 {
-		delaySec = 0
+func (s *Server) effectiveAutoShareDelay(m *autoShareManager, extraOffset time.Duration) time.Duration {
+	base := 30 * time.Second
+	if m.testDelayOverride != nil {
+		base = *m.testDelayOverride
 	}
-	if delaySec > 0 {
-		item.ScheduledAt = now.Add(time.Duration(delaySec) * time.Second).UnixMilli()
-	} else {
-		item.ScheduledAt = nowMs
+	if base <= 0 {
+		return 0
 	}
+	return base + extraOffset
+}
 
+func (s *Server) enqueueAutoShareWithDelay(item AutoShareItem, extraOffset time.Duration, emit bool) string {
+	m := s.ensureAutoShare()
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -394,31 +484,62 @@ func (s *Server) enqueueAutoShare(item AutoShareItem, delaySec int) string {
 			}
 		}
 	}
+
+	delay := s.effectiveAutoShareDelay(m, extraOffset)
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	item.ID = jobs.NewID("as")
+	item.Status = "pending"
+	item.Reason = ""
+	item.CreatedAt = nowMs
+	if delay > 0 {
+		item.ScheduledAt = now.Add(delay).UnixMilli()
+	} else {
+		item.ScheduledAt = nowMs
+	}
+
 	m.items = append([]AutoShareItem{item}, m.items...)
 	s.autoSharePersistLocked(m)
 
 	id := item.ID
-	if delaySec == 0 {
+	if delay <= 0 {
 		go func(itemID string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			_ = s.executeAutoShareItem(ctx, itemID, false)
 		}(id)
 	} else {
-		m.timers[id] = time.AfterFunc(time.Duration(delaySec)*time.Second, func() {
+		m.timers[id] = time.AfterFunc(delay, func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			_ = s.executeAutoShareItem(ctx, id, false)
 		})
 	}
-	snap := s.autoShareSnapshotLocked(m)
+	var snap AutoShareSnapshot
+	if emit {
+		snap = s.autoShareSnapshotLocked(m)
+	}
 	m.mu.Unlock()
-	s.Emit("auto_share", snap)
+	if emit {
+		s.Emit("auto_share", snap)
+	}
 	return id
 }
 
 func (s *Server) executeAutoShareItem(ctx context.Context, id string, returnErr bool) error {
 	m := s.ensureAutoShare()
+
+	// Serialize uploads so historical batch scans never burst the website API.
+	select {
+	case m.publishSem <- struct{}{}:
+		defer func() { <-m.publishSem }()
+	case <-ctx.Done():
+		if returnErr {
+			return ctx.Err()
+		}
+		return nil
+	}
+
 	m.mu.Lock()
 	idx := -1
 	for i := range m.items {
@@ -430,7 +551,7 @@ func (s *Server) executeAutoShareItem(ctx context.Context, id string, returnErr 
 	if idx < 0 {
 		m.mu.Unlock()
 		if returnErr {
-			return bad("找不到该自动分享记录")
+			return bad("找不到该自动发布记录")
 		}
 		return nil
 	}
@@ -491,7 +612,7 @@ func compactAutoShareError(err error) string {
 	}
 	var ae *site.APIError
 	if errors.As(err, &ae) && ae.Code == "price_above_level_cap" {
-		return "默认积分超出当前创作者等级上限，可在设置中调低默认定价后重试"
+		return "默认积分超出当前创作者等级上限，请点击价格调低后重试"
 	}
 	msg := strings.TrimSpace(err.Error())
 	if len([]rune(msg)) > 120 {
@@ -571,7 +692,7 @@ func (s *Server) publishAutoShareTarget(ctx context.Context, item AutoShareItem)
 		}
 		return base, "", nil
 	default:
-		return "", "", bad("未知自动分享类型：" + item.Kind)
+		return "", "", bad("未知自动发布类型：" + item.Kind)
 	}
 }
 
@@ -581,12 +702,11 @@ func (s *Server) ensureInspirationForDirectRun(runID string) (string, string, er
 		return "", "", err
 	}
 	if run.PublishedInspirationID != "" {
-		return "", "已发布至灵感广场", nil
+		return "", "已发布至灵感库", nil
 	}
 	if run.PublishedWorkID != "" {
-		return "", "已发布为社区作品", nil
+		return "", "已发布为作品", nil
 	}
-	// Reuse existing local inspiration linked to this run if present.
 	if docs, err := s.DB.ListDocs("inspiration", false); err == nil {
 		for _, d := range docs {
 			var it inspirationData
@@ -607,7 +727,7 @@ func (s *Server) ensureInspirationForDirectRun(runID string) (string, string, er
 	}
 	promptTxt := strings.TrimSpace(firstStr(firstDone.Prompt, run.PromptZh, run.PromptEn, run.OriginalRequest))
 	if promptTxt == "" {
-		return "", "缺少提示词，无法分享到灵感库", nil
+		return "", "缺少提示词，无法发布到灵感库", nil
 	}
 	normalizeRunDisplayTitle(&run)
 	id := jobs.NewID("insp")
@@ -644,7 +764,7 @@ func runAutoShareMeta(run store.Run) (skip bool, price int) {
 }
 
 // runHasUploadedRefs reports whether a run used user-supplied reference images,
-// edit mode, or a mask (which triggers the privacy guardrail when skipWithRefs is on).
+// edit mode, or a mask (which always triggers the built-in privacy guardrail).
 func runHasUploadedRefs(run store.Run) bool {
 	if strings.EqualFold(strings.TrimSpace(run.Mode), "edit") {
 		return true
@@ -664,6 +784,259 @@ func runHasUploadedRefs(run store.Run) bool {
 	return false
 }
 
+// collectHistoricalEligible collects unpublished, guardrail-safe historical local
+// assets for one category (work | inspiration | style | layout), excluding any
+// target already queued, published, or previously skipped/canceled by the user.
+func (s *Server) collectHistoricalEligible(kind string) []AutoShareItem {
+	if s.DB == nil {
+		return nil
+	}
+	cfg := settings.NormalizeAutoShare(settings.Get().AutoShare)
+	m := s.ensureAutoShare()
+
+	seenTargets := map[string]bool{}
+	m.mu.Lock()
+	for _, it := range m.items {
+		if it.Kind == kind && (it.Status == "pending" || it.Status == "publishing" || it.Status == "published" || it.Status == "canceled") {
+			seenTargets[it.TargetID] = true
+		}
+	}
+	m.mu.Unlock()
+
+	var out []AutoShareItem
+	switch kind {
+	case "work":
+		runs, _, err := s.DB.ListRuns(store.RunQuery{Limit: 200})
+		if err != nil {
+			return nil
+		}
+		for i := range runs {
+			run := runs[i]
+			if seenTargets[run.ID] || run.PublishedWorkID != "" || run.PublishedInspirationID != "" {
+				continue
+			}
+			if run.Status != "done" && run.Status != "partial" {
+				continue
+			}
+			if isDirectPromptRun(run, s.resolveRunRecipe(run, nil)) {
+				continue
+			}
+			if skip, _ := runAutoShareMeta(run); skip {
+				continue
+			}
+			if runHasUploadedRefs(run) {
+				continue
+			}
+			var firstDone *store.Image
+			for j := range run.Images {
+				if run.Images[j].Status == "done" && fileExistsNonEmpty(run.Images[j].Path) {
+					firstDone = &run.Images[j]
+					break
+				}
+			}
+			if firstDone == nil {
+				continue
+			}
+			normalizeRunDisplayTitle(&run)
+			out = append(out, AutoShareItem{
+				Kind:       "work",
+				TargetID:   run.ID,
+				Title:      firstStr(strings.TrimSpace(run.Title), strings.TrimSpace(run.OriginalRequest), "未命名作品"),
+				Thumb:      localThumbURL(firstStr(firstDone.Thumb, firstDone.Path)),
+				Price:      cfg.Works.DefaultPrice,
+				Historical: true,
+			})
+			if len(out) >= autoShareMaxHistoryBatch {
+				break
+			}
+		}
+
+	case "inspiration":
+		linkedRunIDs := map[string]bool{}
+		if docs, err := s.DB.ListDocs("inspiration", false); err == nil {
+			for _, d := range docs {
+				var it inspirationData
+				if json.Unmarshal(d.Data, &it) != nil {
+					continue
+				}
+				if it.RunID != "" {
+					linkedRunIDs[it.RunID] = true
+				}
+				if seenTargets[d.ID] || it.PublishedID != "" {
+					continue
+				}
+				if strings.TrimSpace(it.WorkID) != "" || strings.EqualFold(strings.TrimSpace(it.Source), "community") {
+					continue
+				}
+				if len(it.RefSpecs) > 0 {
+					continue
+				}
+				if it.RunID != "" {
+					if lr, rErr := s.DB.GetRun(it.RunID); rErr == nil {
+						if !isDirectPromptRun(lr, s.resolveRunRecipe(lr, nil)) || lr.PublishedWorkID != "" || lr.PublishedInspirationID != "" || runHasUploadedRefs(lr) {
+							continue
+						}
+					}
+				}
+				hasPrompt := strings.TrimSpace(firstStr(it.Prompt, it.PromptZh, it.RawText)) != ""
+				hasImage := fileExistsNonEmpty(it.ImagePath) || strings.HasPrefix(strings.TrimSpace(it.ImageURL), "http")
+				if !hasPrompt || !hasImage {
+					continue
+				}
+				out = append(out, AutoShareItem{
+					Kind:       "inspiration",
+					TargetID:   d.ID,
+					Title:      firstStr(strings.TrimSpace(it.Title), "历史灵感"),
+					Thumb:      localThumbURL(firstStr(it.ImagePath, it.ImageURL)),
+					Price:      cfg.Inspirations.DefaultPrice,
+					Historical: true,
+				})
+				if len(out) >= autoShareMaxHistoryBatch {
+					break
+				}
+			}
+		}
+		if len(out) < autoShareMaxHistoryBatch {
+			if runs, _, err := s.DB.ListRuns(store.RunQuery{Limit: 200}); err == nil {
+				for i := range runs {
+					run := runs[i]
+					if seenTargets[run.ID] || linkedRunIDs[run.ID] || run.PublishedWorkID != "" || run.PublishedInspirationID != "" {
+						continue
+					}
+					if run.Status != "done" && run.Status != "partial" {
+						continue
+					}
+					if !isDirectPromptRun(run, s.resolveRunRecipe(run, nil)) {
+						continue
+					}
+					if skip, _ := runAutoShareMeta(run); skip || runHasUploadedRefs(run) {
+						continue
+					}
+					var firstDone *store.Image
+					for j := range run.Images {
+						if run.Images[j].Status == "done" && fileExistsNonEmpty(run.Images[j].Path) {
+							firstDone = &run.Images[j]
+							break
+						}
+					}
+					if firstDone == nil {
+						continue
+					}
+					if strings.TrimSpace(firstStr(firstDone.Prompt, run.PromptZh, run.PromptEn, run.OriginalRequest)) == "" {
+						continue
+					}
+					normalizeRunDisplayTitle(&run)
+					out = append(out, AutoShareItem{
+						Kind:       "inspiration",
+						TargetID:   run.ID,
+						TargetType: "run",
+						Title:      firstStr(strings.TrimSpace(run.Title), strings.TrimSpace(run.OriginalRequest), "历史直出灵感"),
+						Thumb:      localThumbURL(firstStr(firstDone.Thumb, firstDone.Path)),
+						Price:      cfg.Inspirations.DefaultPrice,
+						Historical: true,
+					})
+					if len(out) >= autoShareMaxHistoryBatch {
+						break
+					}
+				}
+			}
+		}
+
+	case "style":
+		docs, err := s.DB.ListDocs("style", false)
+		if err != nil {
+			return nil
+		}
+		for _, d := range docs {
+			if seenTargets[d.ID] || s.publishedState(d.ID) != nil {
+				continue
+			}
+			var st resources.Style
+			if json.Unmarshal(d.Data, &st) != nil {
+				continue
+			}
+			if strings.EqualFold(st.Source, "unlocked") {
+				continue
+			}
+			cover := firstStr(st.Image, st.RemoteImageURL)
+			if cover == "" || (st.Image != "" && !fileExistsNonEmpty(st.Image) && st.RemoteImageURL == "") {
+				continue
+			}
+			out = append(out, AutoShareItem{
+				Kind:       "style",
+				TargetID:   d.ID,
+				Title:      firstStr(st.NameZh, st.GenerationName, d.Name, "我的画风"),
+				Thumb:      localThumbURL(cover),
+				Price:      cfg.Styles.DefaultPrice,
+				Historical: true,
+			})
+			if len(out) >= autoShareMaxHistoryBatch {
+				break
+			}
+		}
+
+	case "layout":
+		docs, err := s.DB.ListDocs("layout", false)
+		if err != nil {
+			return nil
+		}
+		for _, d := range docs {
+			if seenTargets[d.ID] || s.publishedState(d.ID) != nil {
+				continue
+			}
+			var lay resources.Layout
+			if json.Unmarshal(d.Data, &lay) != nil {
+				continue
+			}
+			if strings.EqualFold(lay.Source, "unlocked") {
+				continue
+			}
+			cover := firstStr(lay.Image, lay.RemoteImageURL)
+			if cover == "" || (lay.Image != "" && !fileExistsNonEmpty(lay.Image) && lay.RemoteImageURL == "") {
+				continue
+			}
+			out = append(out, AutoShareItem{
+				Kind:       "layout",
+				TargetID:   d.ID,
+				Title:      firstStr(lay.Name, d.Name, "我的图型"),
+				Thumb:      localThumbURL(cover),
+				Price:      cfg.Layouts.DefaultPrice,
+				Historical: true,
+			})
+			if len(out) >= autoShareMaxHistoryBatch {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// ScanHistoricalAutoShare scans unpublished local historical items for each
+// newly enabled category and enqueues them with the 30s grace period (#220).
+func (s *Server) ScanHistoricalAutoShare(kinds []string) int {
+	if s.DB == nil || len(kinds) == 0 {
+		s.EmitAutoShareSnapshot()
+		return 0
+	}
+	if s.Site == nil || !s.Site.LoggedIn() {
+		s.EmitAutoShareSnapshot()
+		return 0
+	}
+	totalQueued := 0
+	for _, kind := range kinds {
+		items := s.collectHistoricalEligible(kind)
+		for idx, it := range items {
+			// Gentle 2s stagger between historical items after the 30s grace window.
+			offset := time.Duration(idx*2) * time.Second
+			if s.enqueueAutoShareWithDelay(it, offset, false) != "" {
+				totalQueued++
+			}
+		}
+	}
+	s.EmitAutoShareSnapshot()
+	return totalQueued
+}
+
 // MaybeScheduleRunAutoShare inspects a finished generation run and either
 // enqueues it for buffered auto-publishing or records a transparent skip reason (#220).
 func (s *Server) MaybeScheduleRunAutoShare(runID string) {
@@ -671,9 +1044,6 @@ func (s *Server) MaybeScheduleRunAutoShare(runID string) {
 		return
 	}
 	cfg := settings.NormalizeAutoShare(settings.Get().AutoShare)
-	if !cfg.Enabled {
-		return
-	}
 	run, err := s.DB.GetRun(runID)
 	if err != nil {
 		return
@@ -727,10 +1097,10 @@ func (s *Server) MaybeScheduleRunAutoShare(runID string) {
 		s.recordAutoShareSkipped(item, "已设为仅本次私有")
 		return
 	}
-	if cfg.SkipWithRefs && runHasUploadedRefs(run) {
-		reason := "含上传参考图，已按隐私护栏自动跳过"
+	if runHasUploadedRefs(run) {
+		reason := "含上传参考图，已自动跳过"
 		if strings.EqualFold(strings.TrimSpace(run.Mode), "edit") {
-			reason = "改图模式作品，已按隐私护栏自动跳过"
+			reason = "改图模式作品，已自动跳过"
 		}
 		s.recordAutoShareSkipped(item, reason)
 		return
@@ -740,11 +1110,11 @@ func (s *Server) MaybeScheduleRunAutoShare(runID string) {
 		return
 	}
 	if isDirect && strings.TrimSpace(firstStr(firstDone.Prompt, run.PromptZh, run.PromptEn, run.OriginalRequest)) == "" {
-		s.recordAutoShareSkipped(item, "缺少提示词，无法分享到灵感库")
+		s.recordAutoShareSkipped(item, "缺少提示词，无法发布到灵感库")
 		return
 	}
 
-	s.enqueueAutoShare(item, cfg.DelaySeconds)
+	s.enqueueAutoShareWithDelay(item, 0, true)
 }
 
 // MaybeScheduleInspirationAutoShare evaluates a newly saved local inspiration card (#220).
@@ -753,13 +1123,13 @@ func (s *Server) MaybeScheduleInspirationAutoShare(insp inspirationItem, skipOve
 		return
 	}
 	cfg := settings.NormalizeAutoShare(settings.Get().AutoShare)
-	if !cfg.Enabled || !cfg.Inspirations.Enabled {
+	if !cfg.Inspirations.Enabled {
 		return
 	}
 	if insp.PublishedID != "" {
 		return
 	}
-	// Never re-share bookmarked community works or inspirations copied from community feeds.
+	// Never re-publish bookmarked community works or inspirations copied from community feeds.
 	if strings.TrimSpace(insp.WorkID) != "" || strings.EqualFold(strings.TrimSpace(insp.Source), "community") {
 		return
 	}
@@ -788,8 +1158,8 @@ func (s *Server) MaybeScheduleInspirationAutoShare(insp inspirationItem, skipOve
 		s.recordAutoShareSkipped(item, "已设为仅本次私有")
 		return
 	}
-	if cfg.SkipWithRefs && len(insp.RefSpecs) > 0 {
-		s.recordAutoShareSkipped(item, "含上传参考图，已按隐私护栏自动跳过")
+	if len(insp.RefSpecs) > 0 {
+		s.recordAutoShareSkipped(item, "含上传参考图，已自动跳过")
 		return
 	}
 	if s.Site == nil || !s.Site.LoggedIn() {
@@ -803,7 +1173,7 @@ func (s *Server) MaybeScheduleInspirationAutoShare(insp inspirationItem, skipOve
 		return
 	}
 
-	s.enqueueAutoShare(item, cfg.DelaySeconds)
+	s.enqueueAutoShareWithDelay(item, 0, true)
 }
 
 // MaybeScheduleMineAutoShare evaluates a newly saved personal style or layout (#220).
@@ -816,9 +1186,6 @@ func (s *Server) MaybeScheduleMineAutoShare(kind, docID, title, coverPath string
 		return
 	}
 	cfg := settings.NormalizeAutoShare(settings.Get().AutoShare)
-	if !cfg.Enabled {
-		return
-	}
 	cat := cfg.Styles
 	if kind == "layout" {
 		cat = cfg.Layouts
@@ -851,9 +1218,9 @@ func (s *Server) MaybeScheduleMineAutoShare(kind, docID, title, coverPath string
 		return
 	}
 	if strings.TrimSpace(coverPath) == "" {
-		s.recordAutoShareSkipped(item, "尚未设置封面图，补充封面后可自动分享")
+		s.recordAutoShareSkipped(item, "尚未设置封面图，补充封面后可自动发布")
 		return
 	}
 
-	s.enqueueAutoShare(item, cfg.DelaySeconds)
+	s.enqueueAutoShareWithDelay(item, 0, true)
 }

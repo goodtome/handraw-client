@@ -200,6 +200,21 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 	// Extension galleries are installed on demand by the user from the Gallery
 	// Market (https://github.com/yang0/handraw-galleries) rather than auto-installed
 	// on startup (#122).
+	// Silent background private resource backup sync on startup (#220).
+	go func() {
+		t := time.NewTimer(5 * time.Second)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if s.Site != nil && s.Site.LoggedIn() && settings.Get().AutoSyncResources {
+			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			_, _ = s.syncResourcesInternal(cctx)
+		}
+	}()
 	// Background non-blocking check for built-in Handraw Skill updates.
 	if s.Skills != nil {
 		go func() {

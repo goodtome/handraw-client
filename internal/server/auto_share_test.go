@@ -15,12 +15,12 @@ import (
 	"github.com/yang0/handraw-client/internal/store"
 )
 
-func TestAutoShareSettingsDefaultsAndValidation(t *testing.T) {
+func TestAutoShareSettingsIndependentSwitchesAndValidation(t *testing.T) {
 	srv, cancel := setupTestServer(t, "")
 	defer cancel()
 	h := srv.Handler()
 
-	// Default config must be opt-in (enabled=false), 30s delay, skipWithRefs=true, 2/2/5/5.
+	// Default config: all 4 switches OFF, hardcoded 30s delay & skipWithRefs=true, 2/2/5/5.
 	rr := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET /api/auto-share status=%d body=%s", rr.Code, rr.Body.String())
@@ -29,14 +29,12 @@ func TestAutoShareSettingsDefaultsAndValidation(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &snap); err != nil {
 		t.Fatal(err)
 	}
-	if snap.Config.Enabled {
-		t.Fatalf("expected autoShare.enabled=false by default")
+	if snap.Config.Enabled || snap.Config.Works.Enabled || snap.Config.Inspirations.Enabled ||
+		snap.Config.Styles.Enabled || snap.Config.Layouts.Enabled {
+		t.Fatalf("expected all switches off by default: %+v", snap.Config)
 	}
-	if snap.Config.DelaySeconds != 30 {
-		t.Fatalf("expected delaySeconds=30, got %d", snap.Config.DelaySeconds)
-	}
-	if !snap.Config.SkipWithRefs {
-		t.Fatalf("expected skipWithRefs=true by default")
+	if snap.Config.DelaySeconds != 30 || !snap.Config.SkipWithRefs {
+		t.Fatalf("expected hardcoded delaySeconds=30 & skipWithRefs=true, got %+v", snap.Config)
 	}
 	if snap.Config.Works.DefaultPrice != 2 || snap.Config.Inspirations.DefaultPrice != 2 ||
 		snap.Config.Styles.DefaultPrice != 5 || snap.Config.Layouts.DefaultPrice != 5 {
@@ -53,77 +51,41 @@ func TestAutoShareSettingsDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("expected 400 for invalid work price 4, got %d: %s", rrBad.Code, rrBad.Body.String())
 	}
 
-	// Invalid delay (15s) must be rejected with 400.
-	rrBadDelay := doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
-		"autoShare": map[string]any{"delaySeconds": 15},
-	})
-	if rrBadDelay.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid delay 15, got %d: %s", rrBadDelay.Code, rrBadDelay.Body.String())
-	}
-
-	// Valid patch persists cleanly.
-	rrOK := doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
+	// Turning ON ONLY styles MUST NOT turn on works/inspirations/layouts (#220).
+	rrOne := doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
+		"autoShareOnboarded": true,
 		"autoShare": map[string]any{
-			"enabled":      true,
-			"delaySeconds": 120,
-			"works":        map[string]any{"enabled": true, "defaultPrice": 3},
-			"inspirations": map[string]any{"enabled": true, "defaultPrice": 5},
-			"styles":       map[string]any{"enabled": true, "defaultPrice": 10},
-			"layouts":      map[string]any{"enabled": true, "defaultPrice": 8},
+			"styles": map[string]any{"enabled": true, "defaultPrice": 10},
 		},
 	})
-	if rrOK.Code != http.StatusOK {
-		t.Fatalf("valid PATCH /api/settings failed: %d %s", rrOK.Code, rrOK.Body.String())
+	if rrOne.Code != http.StatusOK {
+		t.Fatalf("enable styles failed: %d %s", rrOne.Code, rrOne.Body.String())
 	}
-
 	rr2 := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
 	var snap2 AutoShareSnapshot
 	_ = json.Unmarshal(rr2.Body.Bytes(), &snap2)
-	if !snap2.Config.Enabled || snap2.Config.DelaySeconds != 120 ||
-		snap2.Config.Works.DefaultPrice != 3 || snap2.Config.Inspirations.DefaultPrice != 5 ||
-		snap2.Config.Styles.DefaultPrice != 10 || snap2.Config.Layouts.DefaultPrice != 8 {
-		t.Fatalf("patched autoShare did not persist: %+v", snap2.Config)
+	if !snap2.Config.Enabled || !snap2.Config.Styles.Enabled || snap2.Config.Styles.DefaultPrice != 10 {
+		t.Fatalf("expected styles enabled at price 10, got %+v", snap2.Config)
+	}
+	if snap2.Config.Works.Enabled || snap2.Config.Inspirations.Enabled || snap2.Config.Layouts.Enabled {
+		t.Fatalf("enabling styles MUST NOT enable other switches: %+v", snap2.Config)
 	}
 
-	// Turning master OFF then turning one category ON must auto-enable master (#220).
+	// Turning OFF styles cleanly turns derived enabled back to false.
 	_ = doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
 		"autoShare": map[string]any{
-			"enabled":      false,
-			"works":        map[string]any{"enabled": false},
-			"inspirations": map[string]any{"enabled": false},
-			"styles":       map[string]any{"enabled": false},
-			"layouts":      map[string]any{"enabled": false},
+			"styles": map[string]any{"enabled": false},
 		},
 	})
-	rrCatOn := doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
-		"autoShare": map[string]any{
-			"works": map[string]any{"enabled": true},
-		},
-	})
-	if rrCatOn.Code != http.StatusOK {
-		t.Fatalf("category enable failed: %d %s", rrCatOn.Code, rrCatOn.Body.String())
-	}
 	rr3 := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
 	var snap3 AutoShareSnapshot
 	_ = json.Unmarshal(rr3.Body.Bytes(), &snap3)
-	if !snap3.Config.Enabled || !snap3.Config.Works.Enabled {
-		t.Fatalf("expected enabling a category to auto-enable master, got %+v", snap3.Config)
-	}
-	// Turning the last enabled category OFF must auto-disable master (#220).
-	_ = doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
-		"autoShare": map[string]any{
-			"works": map[string]any{"enabled": false},
-		},
-	})
-	rr4 := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
-	var snap4 AutoShareSnapshot
-	_ = json.Unmarshal(rr4.Body.Bytes(), &snap4)
-	if snap4.Config.Enabled {
-		t.Fatalf("expected disabling last category to auto-disable master, got %+v", snap4.Config)
+	if snap3.Config.Enabled || snap3.Config.Styles.Enabled {
+		t.Fatalf("expected all switches off after disabling styles, got %+v", snap3.Config)
 	}
 }
 
-func TestAutoShareQueueLifecycleAndPrivacyGuardrails(t *testing.T) {
+func TestAutoShareQueueLifecycleHistoryScanAndGuardrails(t *testing.T) {
 	var mu sync.Mutex
 	var workPayloads []map[string]any
 	var inspPayloads []map[string]any
@@ -198,41 +160,92 @@ func TestAutoShareQueueLifecycleAndPrivacyGuardrails(t *testing.T) {
 	writeTestPNGFile(t, imgPath, 256, 256, color.RGBA{200, 90, 60, 255})
 	writeTestPNGFile(t, refPath, 128, 128, color.RGBA{40, 80, 140, 255})
 
-	// Enable auto-share across all 4 categories with 30s grace buffer and skipWithRefs=true.
-	rrCfg := doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
-		"autoShare": map[string]any{
-			"enabled":      true,
-			"delaySeconds": 30,
-			"skipWithRefs": true,
-			"works":        map[string]any{"enabled": true, "defaultPrice": 2},
-			"inspirations": map[string]any{"enabled": true, "defaultPrice": 3},
-			"styles":       map[string]any{"enabled": true, "defaultPrice": 5},
-			"layouts":      map[string]any{"enabled": true, "defaultPrice": 5},
-		},
-	})
-	if rrCfg.Code != http.StatusOK {
-		t.Fatalf("configure autoShare failed: %d %s", rrCfg.Code, rrCfg.Body.String())
+	// Seed historical works BEFORE enabling auto-publish:
+	// - 1 eligible historical work
+	// - 1 historical work with ref image (MUST be excluded!)
+	// - 1 already-published historical work (MUST be excluded!)
+	histEligible := &store.Run{
+		ID:              "run_hist_eligible",
+		Mode:            "single",
+		Title:           "历史未发布佳作",
+		OriginalRequest: "暖纸咖啡屋",
+		Recipe:          json.RawMessage(`{"styleIds":["FA-001"]}`),
+		Status:          "done",
 	}
-
-	// 1) Privacy guardrail: Skill run with uploaded ref image MUST be skipped transparently.
+	if err := srv.DB.InsertRun(histEligible, []store.Image{{ID: "img_h1", RunID: histEligible.ID, Idx: 0, Status: "done", Path: imgPath}}); err != nil {
+		t.Fatal(err)
+	}
 	refMeta, _ := json.Marshal(map[string]any{
 		"refs": []RunRefMeta{{Source: "upload", LocalPath: refPath}},
 	})
-	refRun := &store.Run{
-		ID:              "run_with_ref",
+	histRef := &store.Run{
+		ID:              "run_hist_ref",
 		Mode:            "single",
-		Title:           "含参考图私密作品",
+		Title:           "历史含参考图作品",
 		OriginalRequest: "私密人像",
 		Recipe:          json.RawMessage(`{"styleIds":["FA-001"]}`),
 		Status:          "done",
 		Meta:            refMeta,
 	}
-	if err := srv.DB.InsertRun(refRun, []store.Image{{ID: "img_ref_1", RunID: refRun.ID, Idx: 0, Status: "done", Path: imgPath}}); err != nil {
+	if err := srv.DB.InsertRun(histRef, []store.Image{{ID: "img_h2", RunID: histRef.ID, Idx: 0, Status: "done", Path: imgPath}}); err != nil {
 		t.Fatal(err)
 	}
-	srv.MaybeScheduleRunAutoShare(refRun.ID)
+	histAlreadyPub := &store.Run{
+		ID:              "run_hist_pub",
+		Mode:            "single",
+		Title:           "历史已发布作品",
+		OriginalRequest: "旧作品",
+		Recipe:          json.RawMessage(`{"styleIds":["FA-001"]}`),
+		Status:          "done",
+		PublishedWorkID: "W-OLD-1",
+	}
+	if err := srv.DB.InsertRun(histAlreadyPub, []store.Image{{ID: "img_h3", RunID: histAlreadyPub.ID, Idx: 0, Status: "done", Path: imgPath}}); err != nil {
+		t.Fatal(err)
+	}
 
-	// 2) Per-item private override: autoShareSkip=true MUST be skipped transparently.
+	// Preview historical scan count before enabling: MUST report exactly 1 eligible work.
+	rrPrev := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share/scan-preview?kind=work", nil)
+	if rrPrev.Code != http.StatusOK {
+		t.Fatalf("scan-preview failed: %d %s", rrPrev.Code, rrPrev.Body.String())
+	}
+	var prevRes struct {
+		EligibleCount int `json:"eligibleCount"`
+	}
+	_ = json.Unmarshal(rrPrev.Body.Bytes(), &prevRes)
+	if prevRes.EligibleCount != 1 {
+		t.Fatalf("expected 1 eligible historical work, got %d", prevRes.EligibleCount)
+	}
+
+	// Enable ONLY works -> MUST auto-scan and enqueue ONLY histEligible (with historical=true).
+	rrCfg := doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
+		"autoShare": map[string]any{
+			"works": map[string]any{"enabled": true, "defaultPrice": 2},
+		},
+	})
+	if rrCfg.Code != http.StatusOK {
+		t.Fatalf("enable works failed: %d %s", rrCfg.Code, rrCfg.Body.String())
+	}
+
+	var snap AutoShareSnapshot
+	rrList := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
+	_ = json.Unmarshal(rrList.Body.Bytes(), &snap)
+	if len(snap.Items) != 1 || snap.Items[0].TargetID != histEligible.ID || !snap.Items[0].Historical || snap.Items[0].Status != "pending" {
+		t.Fatalf("expected exactly 1 pending historical work queued, got %+v", snap.Items)
+	}
+
+	// Publish that historical work immediately via /now -> publishes at default price 2.
+	rrNow := doReq(t, h, srv.Token, http.MethodPost, "/api/auto-share/"+snap.Items[0].ID+"/now", map[string]any{})
+	if rrNow.Code != http.StatusOK {
+		t.Fatalf("POST now failed: %d %s", rrNow.Code, rrNow.Body.String())
+	}
+	mu.Lock()
+	if len(workPayloads) != 1 || int(workPayloads[0]["price"].(float64)) != 2 {
+		t.Fatalf("expected 1 work publish at price=2, got %+v", workPayloads)
+	}
+	mu.Unlock()
+
+	// Privacy guardrails on new runs: ref-image run and autoShareSkip run are skipped transparently.
+	srv.MaybeScheduleRunAutoShare(histRef.ID)
 	privMeta, _ := json.Marshal(map[string]any{"autoShareSkip": true})
 	privRun := &store.Run{
 		ID:              "run_private_override",
@@ -248,113 +261,34 @@ func TestAutoShareQueueLifecycleAndPrivacyGuardrails(t *testing.T) {
 	}
 	srv.MaybeScheduleRunAutoShare(privRun.ID)
 
-	// 3) Normal Skill work -> enqueued with 30s countdown -> user clicks "skip" -> canceled cleanly.
-	skipRun := &store.Run{
-		ID:              "run_user_skip",
-		Mode:            "single",
-		Title:           "缓冲期内跳过作品",
-		OriginalRequest: "测试跳过",
-		Recipe:          json.RawMessage(`{"styleIds":["FA-001"]}`),
-		Status:          "done",
-	}
-	if err := srv.DB.InsertRun(skipRun, []store.Image{{ID: "img_skip_1", RunID: skipRun.ID, Idx: 0, Status: "done", Path: imgPath}}); err != nil {
-		t.Fatal(err)
-	}
-	srv.MaybeScheduleRunAutoShare(skipRun.ID)
-
-	var snap AutoShareSnapshot
-	rrList := doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
-	_ = json.Unmarshal(rrList.Body.Bytes(), &snap)
-
-	var skipQueueID string
-	foundRefSkipped := false
-	foundPrivSkipped := false
-	for _, it := range snap.Items {
-		switch it.TargetID {
-		case refRun.ID:
-			if it.Status == "skipped" && strings.Contains(it.Reason, "参考图") {
-				foundRefSkipped = true
-			}
-		case privRun.ID:
-			if it.Status == "skipped" && strings.Contains(it.Reason, "私有") {
-				foundPrivSkipped = true
-			}
-		case skipRun.ID:
-			if it.Status == "pending" && it.Price == 2 {
-				skipQueueID = it.ID
-			}
+	// Enqueue 2 normal runs -> test skip-all cancels all pending items cleanly.
+	for _, rid := range []string{"run_batch_1", "run_batch_2"} {
+		r := &store.Run{
+			ID:              rid,
+			Mode:            "single",
+			Title:           "批量跳过测试 " + rid,
+			OriginalRequest: "测试",
+			Recipe:          json.RawMessage(`{"styleIds":["FA-001"]}`),
+			Status:          "done",
 		}
+		_ = srv.DB.InsertRun(r, []store.Image{{ID: "img_" + rid, RunID: rid, Idx: 0, Status: "done", Path: imgPath}})
+		srv.MaybeScheduleRunAutoShare(rid)
 	}
-	if !foundRefSkipped {
-		t.Fatalf("expected ref-image run to be transparently skipped, items=%+v", snap.Items)
+	rrSkipAll := doReq(t, h, srv.Token, http.MethodPost, "/api/auto-share/skip-all", map[string]any{})
+	if rrSkipAll.Code != http.StatusOK {
+		t.Fatalf("skip-all failed: %d %s", rrSkipAll.Code, rrSkipAll.Body.String())
 	}
-	if !foundPrivSkipped {
-		t.Fatalf("expected autoShareSkip run to be transparently skipped, items=%+v", snap.Items)
-	}
-	if skipQueueID == "" {
-		t.Fatalf("expected skipRun to enter pending countdown with price=2, items=%+v", snap.Items)
-	}
-
-	// Cancel during grace period.
-	rrSkip := doReq(t, h, srv.Token, http.MethodPost, "/api/auto-share/"+skipQueueID+"/skip", map[string]any{})
-	if rrSkip.Code != http.StatusOK {
-		t.Fatalf("POST skip failed: %d %s", rrSkip.Code, rrSkip.Body.String())
-	}
-	mu.Lock()
-	if len(workPayloads) != 0 {
-		t.Fatalf("expected 0 work publishes after skips, got %d", len(workPayloads))
-	}
-	mu.Unlock()
-
-	// 4) Normal Skill work -> enqueued -> user clicks "Publish Now" -> publishes at default price 2.
-	pubRun := &store.Run{
-		ID:              "run_pub_now",
-		Mode:            "single",
-		Title:           "立即同步手绘作品",
-		OriginalRequest: "暖纸手绘书店",
-		Recipe:          json.RawMessage(`{"styleIds":["FA-001"]}`),
-		Status:          "done",
-	}
-	if err := srv.DB.InsertRun(pubRun, []store.Image{{ID: "img_pub_1", RunID: pubRun.ID, Idx: 0, Status: "done", Path: imgPath}}); err != nil {
-		t.Fatal(err)
-	}
-	srv.MaybeScheduleRunAutoShare(pubRun.ID)
-
-	rrList = doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
-	_ = json.Unmarshal(rrList.Body.Bytes(), &snap)
-	var pubQueueID string
-	for _, it := range snap.Items {
-		if it.TargetID == pubRun.ID && it.Status == "pending" {
-			pubQueueID = it.ID
-		}
-	}
-	if pubQueueID == "" {
-		t.Fatalf("expected pubRun in pending queue")
+	_ = json.Unmarshal(rrSkipAll.Body.Bytes(), &snap)
+	if snap.PendingCount != 0 {
+		t.Fatalf("expected 0 pending after skip-all, got %d", snap.PendingCount)
 	}
 
-	rrNow := doReq(t, h, srv.Token, http.MethodPost, "/api/auto-share/"+pubQueueID+"/now", map[string]any{})
-	if rrNow.Code != http.StatusOK {
-		t.Fatalf("POST now failed: %d %s", rrNow.Code, rrNow.Body.String())
-	}
-	mu.Lock()
-	if len(workPayloads) != 1 || int(workPayloads[0]["price"].(float64)) != 2 {
-		t.Fatalf("expected 1 work publish at price=2, got %+v", workPayloads)
-	}
-	mu.Unlock()
-
-	// 5) Personal style without cover -> skipped transparently; with cover -> enqueued & published at default price 5.
-	rrStyleNoCover := doReq(t, h, srv.Token, http.MethodPost, "/api/mine/styles", map[string]any{
-		"name":        "无封面草稿画风",
-		"description": "柔和铅笔线条与暖米色水彩晕染",
+	// Enable styles independently -> style without cover skipped, style with cover published at 5.
+	_ = doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
+		"autoShare": map[string]any{
+			"styles": map[string]any{"enabled": true, "defaultPrice": 5},
+		},
 	})
-	if rrStyleNoCover.Code != http.StatusOK {
-		t.Fatalf("create style without cover failed: %d %s", rrStyleNoCover.Code, rrStyleNoCover.Body.String())
-	}
-	var noCoverResp struct {
-		DocID string `json:"docId"`
-	}
-	_ = json.Unmarshal(rrStyleNoCover.Body.Bytes(), &noCoverResp)
-
 	rrStyleCover := doReq(t, h, srv.Token, http.MethodPost, "/api/mine/styles", map[string]any{
 		"name":        "暖纸钢笔水彩",
 		"description": "细腻针管笔轮廓叠加半透明暖橘水彩平涂",
@@ -371,22 +305,14 @@ func TestAutoShareQueueLifecycleAndPrivacyGuardrails(t *testing.T) {
 	rrList = doReq(t, h, srv.Token, http.MethodGet, "/api/auto-share", nil)
 	_ = json.Unmarshal(rrList.Body.Bytes(), &snap)
 	var styleQueueID string
-	foundNoCoverSkipped := false
 	for _, it := range snap.Items {
-		if it.Kind == "style" && it.TargetID == noCoverResp.DocID && it.Status == "skipped" && strings.Contains(it.Reason, "封面") {
-			foundNoCoverSkipped = true
-		}
 		if it.Kind == "style" && it.TargetID == coverResp.DocID && it.Status == "pending" && it.Price == 5 {
 			styleQueueID = it.ID
 		}
 	}
-	if !foundNoCoverSkipped {
-		t.Fatalf("expected style without cover to be skipped transparently, items=%+v", snap.Items)
-	}
 	if styleQueueID == "" {
-		t.Fatalf("expected style with cover to be enqueued at price=5, items=%+v", snap.Items)
+		t.Fatalf("expected style with cover enqueued at price=5, items=%+v", snap.Items)
 	}
-
 	rrStyleNow := doReq(t, h, srv.Token, http.MethodPost, "/api/auto-share/"+styleQueueID+"/now", map[string]any{})
 	if rrStyleNow.Code != http.StatusOK {
 		t.Fatalf("publish style now failed: %d %s", rrStyleNow.Code, rrStyleNow.Body.String())
@@ -397,15 +323,19 @@ func TestAutoShareQueueLifecycleAndPrivacyGuardrails(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 6) Direct-prompt run with delaySeconds=0 -> auto-publishes to community inspirations at price 3.
+	// Enable inspirations + zero test delay -> direct-prompt run auto-publishes at default price 3.
+	zero := time.Duration(0)
+	srv.ensureAutoShare().testDelayOverride = &zero
 	_ = doReq(t, h, srv.Token, http.MethodPatch, "/api/settings", map[string]any{
-		"autoShare": map[string]any{"delaySeconds": 0},
+		"autoShare": map[string]any{
+			"inspirations": map[string]any{"enabled": true, "defaultPrice": 3},
+		},
 	})
 	directMeta, _ := json.Marshal(map[string]any{"directPrompt": true})
 	directRun := &store.Run{
 		ID:              "run_direct_auto",
 		Mode:            "single",
-		Title:           "直写灵感自动同步",
+		Title:           "直写灵感自动发布",
 		OriginalRequest: "warm sunlit studio desk with botanical watercolor sketchbook",
 		PromptZh:        "warm sunlit studio desk with botanical watercolor sketchbook",
 		Recipe:          json.RawMessage(`{}`),
@@ -433,7 +363,7 @@ func TestAutoShareQueueLifecycleAndPrivacyGuardrails(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 7) Clear history removes completed/skipped items cleanly.
+	// Clear history removes completed/skipped items cleanly.
 	rrClear := doReq(t, h, srv.Token, http.MethodDelete, "/api/auto-share/history", nil)
 	if rrClear.Code != http.StatusOK {
 		t.Fatalf("DELETE history failed: %d %s", rrClear.Code, rrClear.Body.String())

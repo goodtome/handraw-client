@@ -194,9 +194,12 @@ type Settings struct {
 	// KeepSiteGenerationsPrivate stops website-model images from being
 	// published to the community automatically (the website default is public).
 	KeepSiteGenerationsPrivate bool `json:"keepSiteGenerationsPrivate"`
-	// AutoShare configures opt-in automatic community sharing with a grace
+	// AutoShare configures opt-in automatic community publishing with a 30s grace
 	// buffer, reference-image privacy guardrail, and per-category default prices (#220).
 	AutoShare AutoShareConfig `json:"autoShare"`
+	// AutoShareOnboarded records whether the user has seen the first-run
+	// auto-publish welcome prompt (#220).
+	AutoShareOnboarded bool `json:"autoShareOnboarded,omitempty"`
 	// ClipToken authenticates the local Chrome Inspiration Clipper extension (#73).
 	ClipToken string `json:"clipToken,omitempty"`
 	// TelemetryDisabled opts out of anonymous desktop usage telemetry (#174).
@@ -258,11 +261,12 @@ func ValidAutoShareDelay(sec int) bool {
 }
 
 // NormalizeAutoShare clamps missing or out-of-range fields back to safe defaults.
+// DelaySeconds (30s) and SkipWithRefs (true) are fixed safety guardrails, and
+// Enabled is derived solely from the 4 independent category switches (#220).
 func NormalizeAutoShare(in AutoShareConfig) AutoShareConfig {
 	def := DefaultAutoShare()
-	if !ValidAutoShareDelay(in.DelaySeconds) {
-		in.DelaySeconds = def.DelaySeconds
-	}
+	in.DelaySeconds = 30
+	in.SkipWithRefs = true
 	if !ValidWorkPrice(in.Works.DefaultPrice) {
 		in.Works.DefaultPrice = def.Works.DefaultPrice
 	}
@@ -275,6 +279,7 @@ func NormalizeAutoShare(in AutoShareConfig) AutoShareConfig {
 	if in.Layouts.DefaultPrice < 1 || in.Layouts.DefaultPrice > 500 {
 		in.Layouts.DefaultPrice = def.Layouts.DefaultPrice
 	}
+	in.Enabled = in.Works.Enabled || in.Inspirations.Enabled || in.Styles.Enabled || in.Layouts.Enabled
 	return in
 }
 

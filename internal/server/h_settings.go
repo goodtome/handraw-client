@@ -68,11 +68,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 		LastRecipeID               *string `json:"lastRecipeId"`
 		Onboarded                  *bool   `json:"onboarded"`
 		AcceptPrivacyConsent       *bool   `json:"acceptPrivacyConsent"`
+		AutoShareOnboarded         *bool   `json:"autoShareOnboarded"`
 		AutoShare                  *struct {
-			Enabled      *bool `json:"enabled"`
-			DelaySeconds *int  `json:"delaySeconds"`
-			SkipWithRefs *bool `json:"skipWithRefs"`
-			Works        *struct {
+			Works *struct {
 				Enabled      *bool `json:"enabled"`
 				DefaultPrice *int  `json:"defaultPrice"`
 			} `json:"works"`
@@ -95,6 +93,8 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	var hotkeyChanged bool
 	var nextHotkey string
+	var newlyEnabledAutoShare []string
+	var newlyDisabledAutoShare []string
 	updated, err := settings.Update(func(st *settings.Settings) error {
 		if body.SiteBase != nil {
 			st.SiteBase = strings.TrimRight(strings.TrimSpace(*body.SiteBase), "/")
@@ -220,27 +220,19 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 			st.PrivacyConsentVersion = settings.CurrentPrivacyConsentVersion
 			st.PrivacyConsentAt = time.Now().UTC().Format(time.RFC3339)
 		}
+		if body.AutoShareOnboarded != nil {
+			st.AutoShareOnboarded = *body.AutoShareOnboarded
+		}
 		if body.AutoShare != nil {
-			as := settings.NormalizeAutoShare(st.AutoShare)
-			if body.AutoShare.Enabled != nil {
-				as.Enabled = *body.AutoShare.Enabled
-			}
-			if body.AutoShare.DelaySeconds != nil {
-				if !settings.ValidAutoShareDelay(*body.AutoShare.DelaySeconds) {
-					return fmt.Errorf("缓冲倒计时仅支持 0 秒（立即）、30 秒或 120 秒（2 分钟）")
-				}
-				as.DelaySeconds = *body.AutoShare.DelaySeconds
-			}
-			if body.AutoShare.SkipWithRefs != nil {
-				as.SkipWithRefs = *body.AutoShare.SkipWithRefs
-			}
+			prev := settings.NormalizeAutoShare(st.AutoShare)
+			as := prev
 			if body.AutoShare.Works != nil {
 				if body.AutoShare.Works.Enabled != nil {
 					as.Works.Enabled = *body.AutoShare.Works.Enabled
 				}
 				if body.AutoShare.Works.DefaultPrice != nil {
 					if !settings.ValidWorkPrice(*body.AutoShare.Works.DefaultPrice) {
-						return fmt.Errorf("社区作品默认积分须为 1 / 2 / 3 / 5 / 10 / 20 之一")
+						return fmt.Errorf("作品默认积分须为 1 / 2 / 3 / 5 / 10 / 20 之一")
 					}
 					as.Works.DefaultPrice = *body.AutoShare.Works.DefaultPrice
 				}
@@ -252,7 +244,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 				if body.AutoShare.Inspirations.DefaultPrice != nil {
 					p := *body.AutoShare.Inspirations.DefaultPrice
 					if p < 1 || p > 20 {
-						return fmt.Errorf("社区灵感默认积分须在 1~20 之间")
+						return fmt.Errorf("灵感库默认积分须在 1~20 之间")
 					}
 					as.Inspirations.DefaultPrice = p
 				}
@@ -264,7 +256,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 				if body.AutoShare.Styles.DefaultPrice != nil {
 					p := *body.AutoShare.Styles.DefaultPrice
 					if p < 1 || p > 500 {
-						return fmt.Errorf("个人画风默认积分须在 1~500 之间")
+						return fmt.Errorf("我的画风默认积分须在 1~500 之间")
 					}
 					as.Styles.DefaultPrice = p
 				}
@@ -276,24 +268,34 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 				if body.AutoShare.Layouts.DefaultPrice != nil {
 					p := *body.AutoShare.Layouts.DefaultPrice
 					if p < 1 || p > 500 {
-						return fmt.Errorf("个人图型默认积分须在 1~500 之间")
+						return fmt.Errorf("我的图型默认积分须在 1~500 之间")
 					}
 					as.Layouts.DefaultPrice = p
 				}
 			}
-			anyCatOn := as.Works.Enabled || as.Inspirations.Enabled || as.Styles.Enabled || as.Layouts.Enabled
-			if body.AutoShare.Enabled == nil {
-				// Keep master switch consistent when toggling individual categories (#220).
-				as.Enabled = anyCatOn
-			} else if !*body.AutoShare.Enabled {
-				// Turning master switch OFF cleanly disables active auto-sharing.
-				as.Enabled = false
-			} else if !anyCatOn {
-				// Turning master switch ON with all categories off defaults works+inspirations on.
-				as.Works.Enabled = true
-				as.Inspirations.Enabled = true
-			}
 			st.AutoShare = settings.NormalizeAutoShare(as)
+			newlyEnabledAutoShare = nil
+			newlyDisabledAutoShare = nil
+			if !prev.Works.Enabled && st.AutoShare.Works.Enabled {
+				newlyEnabledAutoShare = append(newlyEnabledAutoShare, "work")
+			} else if prev.Works.Enabled && !st.AutoShare.Works.Enabled {
+				newlyDisabledAutoShare = append(newlyDisabledAutoShare, "work")
+			}
+			if !prev.Inspirations.Enabled && st.AutoShare.Inspirations.Enabled {
+				newlyEnabledAutoShare = append(newlyEnabledAutoShare, "inspiration")
+			} else if prev.Inspirations.Enabled && !st.AutoShare.Inspirations.Enabled {
+				newlyDisabledAutoShare = append(newlyDisabledAutoShare, "inspiration")
+			}
+			if !prev.Styles.Enabled && st.AutoShare.Styles.Enabled {
+				newlyEnabledAutoShare = append(newlyEnabledAutoShare, "style")
+			} else if prev.Styles.Enabled && !st.AutoShare.Styles.Enabled {
+				newlyDisabledAutoShare = append(newlyDisabledAutoShare, "style")
+			}
+			if !prev.Layouts.Enabled && st.AutoShare.Layouts.Enabled {
+				newlyEnabledAutoShare = append(newlyEnabledAutoShare, "layout")
+			} else if prev.Layouts.Enabled && !st.AutoShare.Layouts.Enabled {
+				newlyDisabledAutoShare = append(newlyDisabledAutoShare, "layout")
+			}
 		}
 		return nil
 	})
@@ -311,7 +313,14 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	s.Emit("settings", updated)
 	if body.AutoShare != nil {
-		s.EmitAutoShareSnapshot()
+		if len(newlyDisabledAutoShare) > 0 {
+			s.CancelPendingAutoShareByKinds(newlyDisabledAutoShare)
+		}
+		if len(newlyEnabledAutoShare) > 0 {
+			s.ScanHistoricalAutoShare(newlyEnabledAutoShare)
+		} else if len(newlyDisabledAutoShare) == 0 {
+			s.EmitAutoShareSnapshot()
+		}
 	}
 	return s.getSettings(w, r)
 }

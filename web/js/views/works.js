@@ -42,8 +42,7 @@ export async function renderWorks(root, ctx, params = {}) {
   const autoShareToggle = state.tab === "local"
     ? createSectionAutoShareToggle({
         kind: "work",
-        label: "自动分享",
-        onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
+        label: "自动发布",
       })
     : null;
 

@@ -285,8 +285,7 @@ export async function renderInspirations(root, ctx, params = {}) {
 
   const inspAutoToggle = createSectionAutoShareToggle({
     kind: "inspiration",
-    label: "自动分享",
-    onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
+    label: "自动发布",
   });
 
   const headerActions = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },

@@ -1108,7 +1108,6 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const autoSharePill = createAutoShareMicroPill({
     getKind: () => (state.directPrompt ? "inspiration" : "work"),
-    onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
   });
 
   const composer = el("form", { class: "make-image-composer", action: "/api/studio/chat-plan", method: "post" },

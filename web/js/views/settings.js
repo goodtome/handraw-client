@@ -3,7 +3,6 @@ import { economySyncHint, formatQuotaSummary, formatYuanMicros, parseEconomy } f
 import { openPrivacyConsentDialog } from "../consent.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
-import { createAutoShareSettingsCard } from "../autoshare.js";
 
 const VALID_SETTINGS_TABS = new Set([
   "settings-account",
@@ -1295,7 +1294,7 @@ export async function renderSettings(root, ctx, params = {}) {
       el("legend", null, "隐私、数据与协议"),
       el("div", { class: "settings-checks" },
         el("label", { for: "pref-telemetry", class: "settings-check" }, telemetryChk, el("span", null, "发送匿名使用统计与脱敏异常报告（帮助我们更好地改善产品体验与修复问题，不含你的个人隐私数据）")),
-        el("label", { for: "pref-public-gen", class: "settings-check" }, publicChk, el("span", null, "允许网站端云历史默认可见（使用参考图除外；精细化自动发布与默认积分定价请在上方「自动分享与默认定价」卡片配置）"))
+        el("label", { for: "pref-public-gen", class: "settings-check" }, publicChk, el("span", null, "允许网站端云历史默认可见（使用参考图除外；自动发布开关请前往作品 / 灵感库 / 画廊页头设置）"))
       ),
       telemetryInspectDetails,
       el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center", marginTop: "4px" } },
@@ -1406,12 +1405,6 @@ export async function renderSettings(root, ctx, params = {}) {
     )
   );
 
-  const autoShareCard = createAutoShareSettingsCard({
-    settings,
-    loggedIn: Boolean(accRes.loggedIn),
-    onGoAccount: () => renderSettings(root, ctx, { tab: "settings-account" }),
-  });
-
   const prefSection = el("section", {
     id: "settings-preferences",
     class: "card settings-section",
@@ -1421,11 +1414,10 @@ export async function renderSettings(root, ctx, params = {}) {
   },
     el("div", { class: "settings-section-head" },
       el("div", { class: "col", style: { gap: "2px" } },
-        el("h2", { class: "settings-section-title" }, "通用偏好、自动分享与本地存储"),
-        el("p", { class: "muted", style: { margin: 0 } }, "自动分享默认定价、外观配色、本地作品目录、费用保护阈值、托盘快捷键与浏览器扩展配对")
+        el("h2", { class: "settings-section-title" }, "通用偏好与本地存储"),
+        el("p", { class: "muted", style: { margin: 0 } }, "外观配色、本地作品目录、费用保护阈值、托盘快捷键与浏览器扩展配对")
       )
     ),
-    autoShareCard,
     prefForm,
     clipperCard
   );
@@ -1788,12 +1780,6 @@ export async function renderSettings(root, ctx, params = {}) {
   if (savedScrollTop !== null) {
     requestAnimationFrame(() => {
       scrollContainerEl.scrollTop = savedScrollTop;
-    });
-  } else if (params?.focusAutoShare && autoShareCard) {
-    requestAnimationFrame(() => {
-      try { autoShareCard.scrollIntoView({ behavior: "smooth", block: "start" }); } catch {}
-      autoShareCard.classList.add("is-spotlight");
-      setTimeout(() => autoShareCard.classList.remove("is-spotlight"), 1800);
     });
   }
 

@@ -3,32 +3,41 @@ import { api, clear, closeModal, el, onEvent, openURL, showModal, toast } from "
 export const WORK_PRICE_TIERS = [1, 2, 3, 5, 10, 20];
 export const INSP_PRICE_PRESETS = [1, 2, 3, 5, 10, 20];
 export const RESOURCE_PRICE_PRESETS = [2, 5, 10, 20, 50];
-export const DELAY_OPTIONS = [
-  { value: 0, label: "立即同步", sub: "保存后马上发布" },
-  { value: 30, label: "30 秒缓冲", sub: "推荐 · 随时可跳过" },
-  { value: 120, label: "2 分钟缓冲", sub: "从容复核再发布" },
-];
+
+// Crisp minimalist "publish / broadcast upward" stroke SVG icon (inherits currentColor)
+export const AUTO_PUBLISH_SVG =
+  '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M10 13.5V4"/>' +
+  '<path d="M6.2 7.6 10 3.8l3.8 3.8"/>' +
+  '<path d="M4 13.2v1.6A2.2 2.2 0 0 0 6.2 17h7.6a2.2 2.2 0 0 0 2.2-2.2v-1.6"/>' +
+  "</svg>";
+
+export function createPublishIcon(cls = "as-svg-ico") {
+  const span = document.createElement("span");
+  span.className = cls;
+  span.setAttribute("aria-hidden", "true");
+  span.innerHTML = AUTO_PUBLISH_SVG;
+  return span;
+}
 
 export const CATEGORY_META = {
   work: {
     key: "works",
     kind: "work",
-    icon: "🖼️",
-    title: "社区作品",
-    desc: "手绘 Skill 配方生图完成",
+    title: "作品",
+    desc: "手绘 Skill 配方生图",
     min: 1,
     max: 20,
     tiers: WORK_PRICE_TIERS,
     fixedTiers: true,
     defaultPrice: 2,
-    hint: "仅允许 1/2/3/5/10/20 档位",
+    hint: "仅支持 1/2/3/5/10/20 档位",
   },
   inspiration: {
     key: "inspirations",
     kind: "inspiration",
-    icon: "💡",
-    title: "社区灵感",
-    desc: "直写提示词出图与新建灵感卡",
+    title: "灵感库",
+    desc: "直写提示词出图与收藏灵感",
     min: 1,
     max: 20,
     tiers: INSP_PRICE_PRESETS,
@@ -39,9 +48,8 @@ export const CATEGORY_META = {
   style: {
     key: "styles",
     kind: "style",
-    icon: "🎨",
-    title: "个人画风",
-    desc: "自建 MY-S 画风（需含封面）",
+    title: "我的画风",
+    desc: "自建带封面画风（提示词黑盒保护）",
     min: 1,
     max: 500,
     tiers: RESOURCE_PRICE_PRESETS,
@@ -52,46 +60,47 @@ export const CATEGORY_META = {
   layout: {
     key: "layouts",
     kind: "layout",
-    icon: "📐",
-    title: "个人图型",
-    desc: "自建 MY-L 图型（需含封面）",
+    title: "我的图型",
+    desc: "自建带封面图型（约束规则黑盒保护）",
     min: 1,
     max: 500,
     tiers: RESOURCE_PRICE_PRESETS,
     fixedTiers: false,
     defaultPrice: 5,
-    hint: "约束规则黑盒保护 · 1~500 积分",
+    hint: "约束规则服务端黑盒保护 · 1~500 积分",
   },
 };
 
 export function normalizeAutoShareConfig(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
-  const delay = [0, 30, 120].includes(Number(src.delaySeconds)) ? Number(src.delaySeconds) : 30;
-  const skipWithRefs = typeof src.skipWithRefs === "boolean" ? src.skipWithRefs : true;
   const workP = Number(src.works?.defaultPrice);
   const inspP = Number(src.inspirations?.defaultPrice);
   const styleP = Number(src.styles?.defaultPrice);
   const layoutP = Number(src.layouts?.defaultPrice);
+  const works = {
+    enabled: Boolean(src.works?.enabled),
+    defaultPrice: WORK_PRICE_TIERS.includes(workP) ? workP : 2,
+  };
+  const inspirations = {
+    enabled: Boolean(src.inspirations?.enabled),
+    defaultPrice: Number.isFinite(inspP) && inspP >= 1 && inspP <= 20 ? Math.trunc(inspP) : 2,
+  };
+  const styles = {
+    enabled: Boolean(src.styles?.enabled),
+    defaultPrice: Number.isFinite(styleP) && styleP >= 1 && styleP <= 500 ? Math.trunc(styleP) : 5,
+  };
+  const layouts = {
+    enabled: Boolean(src.layouts?.enabled),
+    defaultPrice: Number.isFinite(layoutP) && layoutP >= 1 && layoutP <= 500 ? Math.trunc(layoutP) : 5,
+  };
   return {
-    enabled: Boolean(src.enabled),
-    delaySeconds: delay,
-    skipWithRefs,
-    works: {
-      enabled: Boolean(src.works?.enabled),
-      defaultPrice: WORK_PRICE_TIERS.includes(workP) ? workP : 2,
-    },
-    inspirations: {
-      enabled: Boolean(src.inspirations?.enabled),
-      defaultPrice: Number.isFinite(inspP) && inspP >= 1 && inspP <= 20 ? Math.trunc(inspP) : 2,
-    },
-    styles: {
-      enabled: Boolean(src.styles?.enabled),
-      defaultPrice: Number.isFinite(styleP) && styleP >= 1 && styleP <= 500 ? Math.trunc(styleP) : 5,
-    },
-    layouts: {
-      enabled: Boolean(src.layouts?.enabled),
-      defaultPrice: Number.isFinite(layoutP) && layoutP >= 1 && layoutP <= 500 ? Math.trunc(layoutP) : 5,
-    },
+    enabled: works.enabled || inspirations.enabled || styles.enabled || layouts.enabled,
+    delaySeconds: 30,
+    skipWithRefs: true,
+    works,
+    inspirations,
+    styles,
+    layouts,
   };
 }
 
@@ -110,10 +119,17 @@ export function categoryDefaultPrice(cfg, kind) {
 
 export function isCategoryAutoShareActive(cfg, kind) {
   const c = normalizeAutoShareConfig(cfg);
-  if (!c.enabled) return false;
   const meta = CATEGORY_META[kind];
   if (!meta) return false;
   return Boolean(c[meta.key]?.enabled);
+}
+
+function appendNodes(parent, ...nodes) {
+  for (const n of nodes) {
+    if (n !== null && n !== undefined && n !== false) {
+      parent.append(n);
+    }
+  }
 }
 
 let cachedSnapshot = {
@@ -197,13 +213,6 @@ export function formatCountdownLabel(sec) {
   return `${s}s`;
 }
 
-export function formatDelayShort(delaySec) {
-  const d = Number(delaySec) || 0;
-  if (d <= 0) return "立即";
-  if (d >= 60) return `${Math.round(d / 60)}分钟后`;
-  return `${d}s 后`;
-}
-
 function relativeTimeLabel(tsMs) {
   if (!tsMs) return "";
   const diff = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
@@ -214,15 +223,7 @@ function relativeTimeLabel(tsMs) {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-function appendNodes(parent, ...nodes) {
-  for (const n of nodes) {
-    if (n !== null && n !== undefined && n !== false) {
-      parent.append(n);
-    }
-  }
-}
-
-export function renderAutoShareTopbar(btnEl, popEl, snap, opts = {}) {
+export function renderAutoShareTopbar(btnEl, popEl, snap) {
   if (!btnEl || !popEl) return;
   const cfg = normalizeAutoShareConfig(snap?.config);
   const items = Array.isArray(snap?.items) ? snap.items : [];
@@ -230,7 +231,7 @@ export function renderAutoShareTopbar(btnEl, popEl, snap, opts = {}) {
   const failedItems = items.filter((x) => x.status === "failed");
   const activeCount = pendingItems.length;
   const enabledCats = [cfg.works.enabled, cfg.inspirations.enabled, cfg.styles.enabled, cfg.layouts.enabled].filter(Boolean).length;
-  const isAnyAutoOn = cfg.enabled && enabledCats > 0;
+  const isAnyAutoOn = enabledCats > 0;
 
   btnEl.classList.remove("hidden");
   btnEl.classList.toggle("is-active", activeCount > 0);
@@ -239,8 +240,8 @@ export function renderAutoShareTopbar(btnEl, popEl, snap, opts = {}) {
   btnEl.classList.toggle("is-idle", !isAnyAutoOn && activeCount === 0 && failedItems.length === 0);
 
   clear(btnEl);
-  const ico = el("span", { class: "as-top-ico", "aria-hidden": "true" }, "☁");
-  let label = "自动分享";
+  const ico = createPublishIcon("as-top-ico");
+  let label = "自动发布";
   let badgeNode = null;
   let dotNode = null;
 
@@ -248,58 +249,64 @@ export function renderAutoShareTopbar(btnEl, popEl, snap, opts = {}) {
     const firstPending = pendingItems.find((x) => x.status === "pending" && x.scheduledAt);
     if (firstPending) {
       const rem = formatRemainingSeconds(firstPending.scheduledAt, snap.clockOffsetMs);
-      label = activeCount > 1 ? `分享中 ${activeCount}` : `${formatCountdownLabel(rem)} 后分享`;
+      label = activeCount > 1 ? `待发布 ${activeCount}` : `${formatCountdownLabel(rem)} 后发布`;
     } else {
-      label = `分享中 ${activeCount}`;
+      label = `发布中 ${activeCount}`;
     }
     dotNode = el("span", { class: "as-top-dot is-pending", "aria-hidden": "true" });
   } else if (failedItems.length > 0) {
-    label = `分享异常 ${failedItems.length}`;
+    label = `发布异常 ${failedItems.length}`;
     dotNode = el("span", { class: "as-top-dot is-failed", "aria-hidden": "true" });
   } else if (isAnyAutoOn) {
-    label = "自动分享";
-    dotNode = el("span", { class: "as-top-dot is-ok", "aria-hidden": "true" });
+    label = "自动发布";
     badgeNode = el("span", { class: "as-top-state is-on" }, `${enabledCats}类开`);
   } else {
-    label = "自动分享";
+    label = "自动发布";
     badgeNode = el("span", { class: "as-top-state" }, "关");
   }
 
   appendNodes(btnEl, ico, el("span", { class: "as-top-label" }, label), badgeNode, dotNode);
   btnEl.title = isAnyAutoOn
-    ? `已开启 ${enabledCats} 类自动分享（${formatDelayShort(cfg.delaySeconds)}发布，点击查看透明队列）`
-    : "自动分享当前已关闭（可在各栏目页头开启并选价，或点击查看队列与全局规则）";
+    ? `已开启 ${enabledCats} 个栏目的自动发布（点击查看实时队列与历史记录）`
+    : "自动发布当前未开启（点击查看队列，可在各栏目页头按需开启并选价）";
 
-  renderAutoSharePopoverBody(popEl, snap, opts);
+  renderAutoSharePopoverBody(popEl, snap);
 }
 
-function renderAutoSharePopoverBody(popEl, snap, opts = {}) {
+function renderAutoSharePopoverBody(popEl, snap) {
   const cfg = normalizeAutoShareConfig(snap?.config);
-  const items = (Array.isArray(snap?.items) ? snap.items : []).slice(0, 20);
+  const items = (Array.isArray(snap?.items) ? snap.items : []).slice(0, 30);
+  const pendingCount = items.filter((x) => x.status === "pending").length;
   const hasHistory = items.some((x) => x.status !== "pending" && x.status !== "publishing");
 
   clear(popEl);
 
-  const goSettings = () => {
-    if (typeof popEl.hidePopover === "function") {
-      try { popEl.hidePopover(); } catch {}
-    }
-    opts.onOpenSettings?.();
-  };
-
   const enabledList = ["work", "inspiration", "style", "layout"]
     .map((k) => ({ meta: CATEGORY_META[k], cat: cfg[CATEGORY_META[k].key] }))
     .filter((x) => x.cat.enabled);
-  const isAnyAutoOn = cfg.enabled && enabledList.length > 0;
+  const isAnyAutoOn = enabledList.length > 0;
 
   const head = el("div", { class: "as-pop-head" },
     el("div", { class: "as-pop-title-wrap" },
-      el("strong", { class: "as-pop-title" }, "自动分享队列"),
+      createPublishIcon("as-pop-ico"),
+      el("strong", { class: "as-pop-title" }, "自动发布队列"),
       el("span", { class: `as-status-pill ${isAnyAutoOn ? "is-on" : ""}` },
-        isAnyAutoOn ? `已开启 · ${cfg.delaySeconds === 0 ? "立即" : `${cfg.delaySeconds}s缓冲`}` : "已关闭"
+        isAnyAutoOn ? `${enabledList.length}/4 已开` : "未开启"
       )
     ),
     el("div", { class: "as-pop-head-actions" },
+      pendingCount > 1 ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "取消当前所有待发布倒计时",
+        onClick: async () => {
+          try {
+            const res = await api("POST", "/api/auto-share/skip-all", {});
+            applySnapshot(res);
+            toast("已跳过所有待发布项");
+          } catch (e) { toast(e.message || "操作失败"); }
+        },
+      }, "全部跳过") : null,
       hasHistory ? el("button", {
         type: "button",
         class: "btn btn-sm as-link-btn",
@@ -310,32 +317,30 @@ function renderAutoSharePopoverBody(popEl, snap, opts = {}) {
             applySnapshot(res);
           } catch (e) { toast(e.message || "清空失败"); }
         },
-      }, "清空记录") : null,
-      el("button", { type: "button", class: "btn btn-sm", onClick: goSettings }, "全局规则")
+      }, "清空记录") : null
     )
   );
 
-  // Compact active pricing summary strip
-  const summaryStrip = isAnyAutoOn
-    ? el("div", { class: "as-pop-summary" },
-        ...enabledList.map(({ meta, cat }) =>
-          el("span", { class: "as-pop-chip" }, `${meta.icon} ${meta.title} ${cat.defaultPrice}分`)
-        ),
-        cfg.skipWithRefs
-          ? el("span", { class: "as-pop-guard", title: "上传参考图或改图模式的作品默认跳过自动发布" }, "🔒 含参考图跳过")
-          : null
-      )
-    : null;
+  // Compact read-only status overview for the 4 categories
+  const summaryStrip = el("div", { class: "as-pop-summary" },
+    ...["work", "inspiration", "style", "layout"].map((k) => {
+      const meta = CATEGORY_META[k];
+      const cat = cfg[meta.key];
+      return el("span", { class: `as-pop-chip ${cat.enabled ? "is-on" : ""}` },
+        cat.enabled ? `${meta.title} · ${cat.defaultPrice}分` : `${meta.title} · 关`
+      );
+    })
+  );
 
   const listWrap = el("div", { class: "as-pop-list" });
   if (!items.length) {
     listWrap.appendChild(el("div", { class: "as-pop-empty" },
-      el("div", { class: "as-pop-empty-ico", "aria-hidden": "true" }, "☁"),
-      el("strong", null, isAnyAutoOn ? "暂无分享记录" : "自动分享当前已关闭"),
+      createPublishIcon("as-pop-empty-ico"),
+      el("strong", null, isAnyAutoOn ? "暂无发布记录" : "尚未开启自动发布"),
       el("span", { class: "muted" },
         isAnyAutoOn
-          ? "新创作的作品、灵感或带封面画风/图型会先进入缓冲倒计时，每条去向都在这里清晰可见。"
-          : "可在「作品中心 / 灵感库 / 风格画廊」页头一键开启并选默认积分，或点右上角「全局规则」统一配置。"
+          ? "新创作及历史未发布内容会自动进入 30 秒缓冲队列，含参考图作品默认跳过。"
+          : "可在「作品 / 灵感库 / 我的画风 / 我的图型」各自栏目页头按需开启并设置积分。"
       )
     ));
   } else {
@@ -348,10 +353,10 @@ function renderAutoSharePopoverBody(popEl, snap, opts = {}) {
 }
 
 function renderAutoShareQueueRow(it, clockOffsetMs) {
-  const meta = CATEGORY_META[it.kind] || { icon: "☁", title: "资源" };
+  const meta = CATEGORY_META[it.kind] || { title: "资源" };
   const thumbNode = it.thumb
     ? el("img", { class: "as-row-thumb", src: it.thumb, alt: "", loading: "lazy" })
-    : el("div", { class: "as-row-thumb as-row-thumb-ph", "aria-hidden": "true" }, meta.icon);
+    : el("div", { class: "as-row-thumb as-row-thumb-ph", "aria-hidden": "true" }, createPublishIcon("as-svg-ico"));
 
   let statusLine;
   const actions = [];
@@ -359,7 +364,7 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
   if (it.status === "pending") {
     const rem = formatRemainingSeconds(it.scheduledAt, clockOffsetMs);
     statusLine = el("span", { class: "as-row-status is-pending", "data-as-countdown": String(it.scheduledAt || 0) },
-      rem > 0 ? `⏳ ${formatCountdownLabel(rem)} 后以 ${it.price} 积分同步` : `⏳ 即将以 ${it.price} 积分同步`
+      rem > 0 ? `⏳ ${formatCountdownLabel(rem)} 后以 ${it.price} 积分发布` : `⏳ 即将以 ${it.price} 积分发布`
     );
     actions.push(
       el("button", {
@@ -391,17 +396,17 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
       }, "跳过")
     );
   } else if (it.status === "publishing") {
-    statusLine = el("span", { class: "as-row-status is-pending" }, `☁ 正在以 ${it.price} 积分上传至社区…`);
+    statusLine = el("span", { class: "as-row-status is-pending" }, `正在以 ${it.price} 积分发布到社区…`);
   } else if (it.status === "published") {
     statusLine = el("span", { class: "as-row-status is-ok" },
-      `✓ 已同步 · ${it.price} 积分${it.publishedAt ? ` · ${relativeTimeLabel(it.publishedAt)}` : ""}`
+      `✓ 已发布 · ${it.price} 积分${it.publishedAt ? ` · ${relativeTimeLabel(it.publishedAt)}` : ""}`
     );
     if (it.url) {
       actions.push(el("button", {
         type: "button",
         class: "btn btn-sm as-mini-btn",
         onClick: () => openURL(it.url),
-      }, "官网查看 ↗"));
+      }, "查看 ↗"));
     }
   } else if (it.status === "failed") {
     statusLine = el("span", { class: "as-row-status is-err", title: it.reason || "发布失败" },
@@ -424,7 +429,7 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
     }, "重试"));
   } else {
     statusLine = el("span", { class: "as-row-status is-muted", title: it.reason || "已跳过" },
-      `• ${it.reason || (it.status === "canceled" ? "已取消" : "已跳过")}`
+      `• ${it.reason || (it.status === "canceled" ? "已跳过" : "已跳过")}`
     );
     if (it.status === "canceled" || (it.status === "skipped" && !String(it.reason || "").includes("缺少"))) {
       actions.push(el("button", {
@@ -450,7 +455,8 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
     thumbNode,
     el("div", { class: "as-row-main" },
       el("div", { class: "as-row-top" },
-        el("span", { class: "as-kind-tag" }, `${meta.icon} ${meta.title}`),
+        el("span", { class: "as-kind-tag" }, meta.title),
+        it.historical ? el("span", { class: "as-hist-tag" }, "历史") : null,
         el("span", { class: "as-row-title", title: it.title || "未命名" }, it.title || "未命名")
       ),
       statusLine
@@ -463,7 +469,7 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
  * Installs a lightweight 1-second ticker that updates topbar countdown text
  * and visible inline countdown ribbons ONLY while there are pending items.
  */
-export function startAutoShareTopbarSync({ onOpenSettings } = {}) {
+export function startAutoShareTopbarSync() {
   const btn = document.getElementById("btn-autoshare");
   const pop = document.getElementById("autoshare-popover");
   if (!btn || !pop) return () => {};
@@ -480,16 +486,15 @@ export function startAutoShareTopbarSync({ onOpenSettings } = {}) {
           tickTimer = null;
           return;
         }
-        renderAutoShareTopbar(btn, pop, cur, { onOpenSettings });
-        // Also tick any mounted inline stage banners
+        renderAutoShareTopbar(btn, pop, cur);
         document.querySelectorAll("[data-as-banner-countdown]").forEach((node) => {
           const sched = Number(node.dataset.asBannerCountdown || 0);
           const price = Number(node.dataset.asBannerPrice || 2);
           if (!sched) return;
           const rem = formatRemainingSeconds(sched, cur.clockOffsetMs);
           node.textContent = rem > 0
-            ? `⏳ ${formatCountdownLabel(rem)} 后以 ${price} 积分自动同步社区`
-            : `⏳ 即将以 ${price} 积分自动同步社区…`;
+            ? `⏳ ${formatCountdownLabel(rem)} 后以 ${price} 积分自动发布`
+            : `⏳ 即将以 ${price} 积分自动发布…`;
         });
       }, 1000);
     } else if (!hasPending && tickTimer) {
@@ -499,7 +504,7 @@ export function startAutoShareTopbarSync({ onOpenSettings } = {}) {
   };
 
   const render = (snap) => {
-    renderAutoShareTopbar(btn, pop, snap, { onOpenSettings });
+    renderAutoShareTopbar(btn, pop, snap);
     ensureTicker(snap);
   };
 
@@ -515,276 +520,8 @@ export function startAutoShareTopbarSync({ onOpenSettings } = {}) {
 }
 
 /**
- * Renders the refined warm-paper "自动分享与默认定价" card inside Settings.
- */
-export function createAutoShareSettingsCard({ settings, loggedIn, onGoAccount, onSaved } = {}) {
-  let state = normalizeAutoShareConfig(settings?.autoShare);
-  let saving = false;
-
-  const card = el("section", { class: "card as-settings-card", "aria-label": "自动分享与默认定价" });
-  const saveBadge = el("span", { class: "as-save-hint", role: "status", "aria-live": "polite" });
-
-  let saveFadeTimer = null;
-  async function persist(patch, msg = "已自动保存") {
-    saving = true;
-    saveBadge.textContent = "保存中…";
-    saveBadge.classList.add("is-visible");
-    try {
-      const res = await api("PATCH", "/api/settings", { autoShare: patch });
-      if (res?.settings?.autoShare) {
-        state = normalizeAutoShareConfig(res.settings.autoShare);
-        applySnapshot({ ...getAutoShareSnapshot(), config: res.settings.autoShare, serverNow: Date.now() });
-      }
-      render();
-      saveBadge.textContent = `✓ ${msg}`;
-      if (saveFadeTimer) window.clearTimeout(saveFadeTimer);
-      saveFadeTimer = window.setTimeout(() => {
-        saveBadge.classList.remove("is-visible");
-      }, 2200);
-      onSaved?.(state);
-    } catch (e) {
-      saveBadge.textContent = "";
-      saveBadge.classList.remove("is-visible");
-      toast(e.message || "保存自动分享设置失败");
-      render();
-    } finally {
-      saving = false;
-    }
-  }
-
-  function renderCategoryTile(kind) {
-    const meta = CATEGORY_META[kind];
-    const cat = state[meta.key];
-
-    const toggleChk = el("input", {
-      type: "checkbox",
-      class: "as-switch-input",
-      checked: Boolean(cat.enabled && state.enabled),
-      "aria-label": `开启${meta.title}自动分享`,
-      onChange: () => {
-        cat.enabled = toggleChk.checked;
-        const anyOn = state.works.enabled || state.inspirations.enabled || state.styles.enabled || state.layouts.enabled;
-        state.enabled = cat.enabled ? true : anyOn;
-        render();
-        persist(
-          { enabled: state.enabled, [meta.key]: { enabled: cat.enabled } },
-          `${meta.title}自动分享${cat.enabled ? "已开启" : "已关闭"}`
-        );
-      },
-    });
-
-    const priceRow = el("div", { class: "as-price-pills" });
-    for (const tier of meta.tiers) {
-      priceRow.appendChild(el("button", {
-        type: "button",
-        class: `as-price-pill ${cat.defaultPrice === tier ? "is-active" : ""}`,
-        onClick: () => {
-          if (cat.defaultPrice === tier) return;
-          cat.defaultPrice = tier;
-          render();
-          persist({ [meta.key]: { defaultPrice: tier } }, `${meta.title}默认价已设为 ${tier} 积分`);
-        },
-      }, String(tier)));
-    }
-
-    let customInput = null;
-    if (!meta.fixedTiers) {
-      const numIn = el("input", {
-        type: "number",
-        class: "input as-price-custom",
-        min: String(meta.min),
-        max: String(meta.max),
-        step: "1",
-        value: String(cat.defaultPrice),
-        "aria-label": `${meta.title}自定义默认积分`,
-      });
-      const commitCustom = () => {
-        const v = Math.trunc(Number(numIn.value));
-        if (!Number.isFinite(v) || v < meta.min || v > meta.max) {
-          numIn.value = String(cat.defaultPrice);
-          return toast(`${meta.title}默认积分须在 ${meta.min}~${meta.max} 之间`);
-        }
-        if (v === cat.defaultPrice) return;
-        cat.defaultPrice = v;
-        render();
-        persist({ [meta.key]: { defaultPrice: v } }, `${meta.title}默认价已设为 ${v} 积分`);
-      };
-      numIn.addEventListener("change", commitCustom);
-      numIn.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          commitCustom();
-        }
-      });
-      customInput = el("label", { class: "as-custom-wrap" },
-        el("span", { class: "muted" }, "自定义"),
-        numIn,
-        el("span", { class: "muted" }, "积分")
-      );
-    }
-
-    return el("div", { class: `as-cat-tile ${cat.enabled && state.enabled ? "is-enabled" : ""}` },
-      el("div", { class: "as-cat-head" },
-        el("div", { class: "as-cat-title-group" },
-          el("span", { class: "as-cat-ico", "aria-hidden": "true" }, meta.icon),
-          el("div", { class: "col", style: { gap: "1px" } },
-            el("strong", { class: "as-cat-name" }, meta.title),
-            el("span", { class: "as-cat-desc" }, meta.desc)
-          )
-        ),
-        el("label", { class: "as-switch", title: state.enabled ? `切换${meta.title}自动同步` : "开启顶部总开关后生效" },
-          toggleChk,
-          el("span", { class: "as-switch-track", "aria-hidden": "true" })
-        )
-      ),
-      el("div", { class: "as-cat-price-block" },
-        el("div", { class: "as-cat-price-meta" },
-          el("span", { class: "as-cat-price-label" }, "默认解锁价"),
-          el("span", { class: "as-cat-earn" }, `售出约得 ${creatorNetPoints(cat.defaultPrice)} 积分 (80%)`)
-        ),
-        priceRow,
-        customInput
-      ),
-      el("div", { class: "as-cat-foot muted" }, meta.hint)
-    );
-  }
-
-  function render() {
-    clear(card);
-
-    const masterChk = el("input", {
-      type: "checkbox",
-      class: "as-switch-input",
-      checked: Boolean(state.enabled),
-      "aria-label": "开启自动分享到社区",
-      onChange: () => {
-        state.enabled = masterChk.checked;
-        const patch = { enabled: state.enabled };
-        // Friendly first-time activation: if turning ON while all 4 categories are OFF, enable works + inspirations by default
-        if (state.enabled && !state.works.enabled && !state.inspirations.enabled && !state.styles.enabled && !state.layouts.enabled) {
-          state.works.enabled = true;
-          state.inspirations.enabled = true;
-          patch.works = { enabled: true };
-          patch.inspirations = { enabled: true };
-        }
-        render();
-        persist(patch, state.enabled ? "自动分享已开启" : "自动分享已关闭");
-      },
-    });
-
-    const head = el("div", { class: "as-card-head" },
-      el("div", { class: "col", style: { gap: "4px" } },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-          el("strong", { class: "as-card-title" }, "☁ 自动分享与默认定价"),
-          el("span", { class: `as-status-pill ${state.enabled ? "is-on" : ""}` },
-            state.enabled ? "已开启" : "默认关闭"
-          ),
-          saveBadge
-        ),
-        el("span", { class: "muted", style: { fontSize: "12.5px" } },
-          "预设默认积分后，新创作可自动进入缓冲队列同步到社区赚积分；关闭自动同步时，默认定价也支持「一键默认价发布」。"
-        )
-      ),
-      el("label", { class: "as-switch as-switch-lg", title: "自动分享总开关" },
-        masterChk,
-        el("span", { class: "as-switch-track", "aria-hidden": "true" })
-      )
-    );
-
-    const loginBanner = !loggedIn && state.enabled
-      ? el("div", { class: "as-login-hint" },
-          el("span", null, "当前尚未登录手绘风账号，自动分享任务会安全跳过并记录原因；登录后立即生效。"),
-          onGoAccount ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: onGoAccount }, "去登录") : null
-        )
-      : null;
-
-    // Buffer selector + Privacy guardrail row (shown prominently when enabled, subtle collapsed note when off)
-    const delaySeg = el("div", { class: "as-delay-seg", role: "radiogroup", "aria-label": "发布前缓冲倒计时" },
-      ...DELAY_OPTIONS.map((opt) => el("button", {
-        type: "button",
-        role: "radio",
-        "aria-checked": String(state.delaySeconds === opt.value),
-        class: `as-delay-btn ${state.delaySeconds === opt.value ? "is-active" : ""}`,
-        onClick: () => {
-          if (state.delaySeconds === opt.value) return;
-          state.delaySeconds = opt.value;
-          render();
-          persist({ delaySeconds: opt.value }, `缓冲时间已设为${opt.label}`);
-        },
-      },
-        el("strong", null, opt.label),
-        el("span", null, opt.sub)
-      ))
-    );
-
-    const guardChk = el("input", {
-      type: "checkbox",
-      class: "as-switch-input",
-      checked: Boolean(state.skipWithRefs),
-      "aria-label": "含上传参考图或改图模式的作品自动跳过",
-      onChange: () => {
-        state.skipWithRefs = guardChk.checked;
-        render();
-        persist({ skipWithRefs: state.skipWithRefs }, state.skipWithRefs ? "已开启参考图隐私护栏" : "已关闭参考图跳过");
-      },
-    });
-
-    const controlsPanel = el("div", { class: `as-controls-panel ${state.enabled ? "is-open" : ""}` },
-      el("div", { class: "as-control-block" },
-        el("div", { class: "as-control-head" },
-          el("strong", null, "发布前缓冲倒计时"),
-          el("span", { class: "muted" }, "倒计时期间可在画面下方或顶栏随时点击「跳过」或「立即发」")
-        ),
-        delaySeg
-      ),
-      el("div", { class: "as-guard-row" },
-        el("div", { class: "col", style: { gap: "2px" } },
-          el("strong", null, "🔒 含上传参考图 / 改图默认跳过"),
-          el("span", { class: "muted", style: { fontSize: "12px" } }, "凡附带本地上传参考图或局部重绘的作品均不会自动公开，避免私人照片或商业稿意外露出")
-        ),
-        el("label", { class: "as-switch" },
-          guardChk,
-          el("span", { class: "as-switch-track", "aria-hidden": "true" })
-        )
-      )
-    );
-
-    const gridTitle = el("div", { class: "as-grid-head" },
-      el("strong", null, state.enabled ? "分类开关与默认定价" : "默认定价（关闭自动同步时，用于一键发布快捷预设）"),
-      el("span", { class: "muted", style: { fontSize: "12px" } }, "画风与图型仅展示封面与效果，底层提示词全程服务端黑盒保护")
-    );
-
-    const grid = el("div", { class: "as-cat-grid" },
-      renderCategoryTile("work"),
-      renderCategoryTile("inspiration"),
-      renderCategoryTile("style"),
-      renderCategoryTile("layout")
-    );
-
-    appendNodes(card, head, loginBanner, controlsPanel, gridTitle, grid);
-  }
-
-  let wasCardConnected = false;
-  let unsubCard = () => {};
-  unsubCard = subscribeAutoShare((snap) => {
-    if (card.isConnected) wasCardConnected = true;
-    else if (wasCardConnected) {
-      unsubCard();
-      return;
-    }
-    if (!saving && snap?.config) {
-      state = normalizeAutoShareConfig(snap.config);
-      render();
-    }
-  });
-
-  render();
-  return card;
-}
-
-/**
- * Compact creation-point micro-pill (Studio / Inspiration / Style & Layout modals).
- * Appears ONLY when auto-share is enabled for the given category; clicking toggles
+ * Compact creation-point micro-pill (Studio / Collect Inspiration / Style & Layout modals).
+ * Appears ONLY when auto-publish is enabled for the given category; clicking toggles
  * "仅本次私有" without opening any modal!
  */
 export function createAutoShareMicroPill({
@@ -793,7 +530,6 @@ export function createAutoShareMicroPill({
   skip = false,
   price = 0,
   onChange,
-  onOpenSettings,
 } = {}) {
   let localSkip = Boolean(skip);
   let localPrice = Number(price) || 0;
@@ -825,19 +561,16 @@ export function createAutoShareMicroPill({
       type: "button",
       class: `as-micro-pill ${localSkip ? "is-private" : "is-auto"}`,
       title: localSkip
-        ? "本次保持私有，不会自动同步到社区（点击恢复自动同步）"
-        : `完成后将进入 ${cfg.delaySeconds === 0 ? "立即" : `${cfg.delaySeconds}s 缓冲`}队列，以 ${effPrice} 积分发布${meta.title}（点击切换为仅本次私有）`,
+        ? "本次保持私有，不会自动发布到社区（点击恢复自动发布）"
+        : `完成后 30 秒缓冲后以 ${effPrice} 积分自动发布至${meta.title}（点击切换为仅本次私有）`,
       onClick: () => {
         localSkip = !localSkip;
         onChange?.({ skip: localSkip, price: localPrice });
         render(getAutoShareSnapshot());
       },
     },
-      el("span", { class: "as-micro-ico", "aria-hidden": "true" }, localSkip ? "🔒" : "☁"),
-      el("span", null, localSkip
-        ? "仅本次私有"
-        : `${formatDelayShort(cfg.delaySeconds)} · ${effPrice} 积分发${meta.title.replace(/^社区|^个人/, "")}`
-      )
+      localSkip ? el("span", { class: "as-micro-ico", "aria-hidden": "true" }, "🔒") : createPublishIcon("as-micro-ico"),
+      el("span", null, localSkip ? "仅本次私有" : `30s 后 · ${effPrice}分自动发`)
     );
 
     wrap.appendChild(toggleBtn);
@@ -865,8 +598,7 @@ export function createAutoShareMicroPill({
 }
 
 /**
- * Non-blocking inline status ribbon for a specific run/target (e.g. Studio stage card).
- * Shows live countdown + [立即发] / [跳过] while pending, or published link / skip reason.
+ * Non-blocking inline status ribbon for a specific run/target (Studio & Works details).
  */
 export function createAutoShareTargetRibbon(targetId) {
   const wrap = el("div", { class: "as-inline-ribbon hidden" });
@@ -902,8 +634,8 @@ export function createAutoShareTargetRibbon(targetId) {
         "data-as-banner-countdown": String(it.scheduledAt || 0),
         "data-as-banner-price": String(it.price || 2),
       }, rem > 0
-        ? `⏳ ${formatCountdownLabel(rem)} 后以 ${it.price} 积分自动同步社区`
-        : `⏳ 即将以 ${it.price} 积分自动同步社区…`
+        ? `⏳ ${formatCountdownLabel(rem)} 后以 ${it.price} 积分自动发布`
+        : `⏳ 即将以 ${it.price} 积分自动发布…`
       );
       appendNodes(
         wrap,
@@ -934,11 +666,11 @@ export function createAutoShareTargetRibbon(targetId) {
         )
       );
     } else if (it.status === "publishing") {
-      wrap.appendChild(el("span", { class: "as-inline-text" }, `☁ 正在以 ${it.price} 积分分享到社区…`));
+      wrap.appendChild(el("span", { class: "as-inline-text" }, `正在以 ${it.price} 积分自动发布…`));
     } else if (it.status === "published") {
       appendNodes(
         wrap,
-        el("span", { class: "as-inline-text" }, `✓ 已自动分享至社区（${it.price} 积分）`),
+        el("span", { class: "as-inline-text" }, `✓ 已自动发布至社区（${it.price} 积分）`),
         it.url ? el("button", {
           type: "button",
           class: "btn btn-sm as-mini-btn",
@@ -948,7 +680,7 @@ export function createAutoShareTargetRibbon(targetId) {
     } else if (it.status === "failed") {
       appendNodes(
         wrap,
-        el("span", { class: "as-inline-text" }, `✕ 自动分享失败：${it.reason || "请重试"}`),
+        el("span", { class: "as-inline-text" }, `✕ 自动发布失败：${it.reason || "请重试"}`),
         el("button", {
           type: "button",
           class: "btn btn-sm btn-primary as-mini-btn",
@@ -962,7 +694,7 @@ export function createAutoShareTargetRibbon(targetId) {
         }, "重试")
       );
     } else {
-      wrap.appendChild(el("span", { class: "as-inline-text" }, `• 已跳过自动分享：${it.reason || "保持私有"}`));
+      wrap.appendChild(el("span", { class: "as-inline-text" }, `• 已跳过自动发布：${it.reason || "保持私有"}`));
     }
   };
 
@@ -972,10 +704,11 @@ export function createAutoShareTargetRibbon(targetId) {
 }
 
 /**
- * Compact warm-paper dialog to pick default points when turning ON a category's
- * auto-sync (or adjusting its default price while already ON).
+ * Compact warm-paper dialog to pick default points when turning ON a single
+ * category's auto-publish (or adjusting its default price while already ON).
+ * Only touches that single category — never flips other categories!
  */
-export function openCategoryPriceDialog(kind, { mode = "enable", onOpenSettings } = {}) {
+export function openCategoryPriceDialog(kind, { mode = "enable" } = {}) {
   const meta = CATEGORY_META[kind];
   if (!meta) return;
   const snap = getAutoShareSnapshot();
@@ -985,6 +718,21 @@ export function openCategoryPriceDialog(kind, { mode = "enable", onOpenSettings 
   const earnEl = el("span", { class: "as-cat-earn" }, "");
   const pillsWrap = el("div", { class: "as-price-pills as-dialog-pills" });
   const submitBtn = el("button", { type: "button", class: "btn btn-primary" }, "");
+  const histNotice = mode === "enable"
+    ? el("div", { class: "as-dialog-hist hidden" }, "")
+    : null;
+
+  if (histNotice) {
+    api("GET", `/api/auto-share/scan-preview?kind=${encodeURIComponent(kind)}`)
+      .then((res) => {
+        const cnt = Number(res?.eligibleCount || 0);
+        if (cnt > 0 && histNotice.isConnected) {
+          histNotice.textContent = `📦 检测到本地有 ${cnt} 条未发布的历史「${meta.title}」，开启后将一同进入 30 秒缓冲队列（含参考图已自动排除）`;
+          histNotice.classList.remove("hidden");
+        }
+      })
+      .catch(() => {});
+  }
 
   let customIn = null;
   const syncUI = () => {
@@ -997,7 +745,7 @@ export function openCategoryPriceDialog(kind, { mode = "enable", onOpenSettings 
     }
     submitBtn.textContent = mode === "reprice"
       ? `保存默认价（${selectedPrice} 积分）`
-      : `开启自动分享（${selectedPrice} 积分）`;
+      : `开启自动发布（${selectedPrice} 积分）`;
   };
 
   for (const tier of meta.tiers) {
@@ -1050,18 +798,19 @@ export function openCategoryPriceDialog(kind, { mode = "enable", onOpenSettings 
     const prev = submitBtn.textContent;
     submitBtn.textContent = "保存中…";
     try {
+      // ONLY touch this single category!
       const patch = {
-        enabled: true,
         [meta.key]: { enabled: true, defaultPrice: selectedPrice },
       };
       const res = await api("PATCH", "/api/settings", { autoShare: patch });
       if (res?.settings?.autoShare) {
         applySnapshot({ ...getAutoShareSnapshot(), config: res.settings.autoShare, serverNow: Date.now() });
       }
+      await fetchAutoShareSnapshot();
       closeModal();
       toast(mode === "reprice"
-        ? `${meta.title}默认分享价已更新为 ${selectedPrice} 积分`
-        : `已开启${meta.title}自动分享（默认 ${selectedPrice} 积分）`);
+        ? `「${meta.title}」默认发布价已更新为 ${selectedPrice} 积分`
+        : `已开启「${meta.title}」自动发布（默认 ${selectedPrice} 积分）`);
     } catch (e) {
       toast(e.message || "保存失败");
       submitBtn.disabled = false;
@@ -1073,26 +822,17 @@ export function openCategoryPriceDialog(kind, { mode = "enable", onOpenSettings 
 
   const safetyNote = el("div", { class: "as-dialog-safety" },
     el("span", null,
-      `${cfg.delaySeconds === 0 ? "⚡ 当前为立即同步" : `⏳ 默认 ${cfg.delaySeconds} 秒缓冲期间可随时跳过`}` +
-      (kind === "work" || kind === "inspiration"
-        ? (cfg.skipWithRefs ? " · 🔒 含上传参考图自动跳过" : "")
-        : " · 🔒 特征提示词服务端黑盒保护")
-    ),
-    onOpenSettings ? el("button", {
-      type: "button",
-      class: "as-dialog-link",
-      onClick: () => {
-        closeModal();
-        onOpenSettings();
-      },
-    }, "调整规则 →") : null
+      kind === "work" || kind === "inspiration"
+        ? "🛡 内置安全保障：每条均有 30 秒缓冲可随时跳过 · 含上传参考图或改图自动保持私有"
+        : "🛡 内置安全保障：每条均有 30 秒缓冲可随时跳过 · 特征提示词全程服务端黑盒保护"
+    )
   );
 
   const body = el("div", { class: "col as-price-dialog-body" },
     el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } },
       mode === "reprice"
-        ? `调整后续新增「${meta.title}」自动同步到社区时的默认解锁积分：`
-        : `开启后，新生成的「${meta.title}」会按以下默认积分自动同步至社区，不再逐条弹窗确认：`
+        ? `调整「${meta.title}」自动发布到社区的默认解锁积分：`
+        : `开启后，「${meta.title}」会按以下积分自动上架社区，他人解锁你得 80% 积分分成：`
     ),
     el("div", { class: "as-dialog-price-head" },
       el("strong", null, "选择默认解锁积分"),
@@ -1100,11 +840,12 @@ export function openCategoryPriceDialog(kind, { mode = "enable", onOpenSettings 
     ),
     pillsWrap,
     customRow,
+    histNotice,
     safetyNote
   );
 
   showModal(
-    mode === "reprice" ? `${meta.icon} 调整${meta.title}默认分享价` : `${meta.icon} 开启「${meta.title}」自动分享`,
+    mode === "reprice" ? `调整「${meta.title}」默认发布价` : `开启「${meta.title}」自动发布`,
     body,
     [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
@@ -1114,11 +855,11 @@ export function openCategoryPriceDialog(kind, { mode = "enable", onOpenSettings 
 }
 
 /**
- * Per-section Auto-Share switch for Works / Inspirations / Atlas headers (#220).
- * - OFF -> click opens compact price picker to enable.
- * - ON  -> click switch knob turns OFF in 1 click; click price badge adjusts price.
+ * Per-section independent Auto-Publish switch for Works / Inspirations / Atlas headers (#220).
+ * - OFF -> click opens compact price picker to enable ONLY this category (+ scan history).
+ * - ON  -> click switch knob turns OFF ONLY this category in 1 click; click price badge adjusts price.
  */
-export function createSectionAutoShareToggle({ kind, label = "自动分享", onOpenSettings } = {}) {
+export function createSectionAutoShareToggle({ kind, label = "自动发布" } = {}) {
   const meta = CATEGORY_META[kind];
   const wrap = el("div", { class: "as-sec-toggle-wrap" });
   if (!meta) return { el: wrap, destroy: () => {} };
@@ -1131,16 +872,13 @@ export function createSectionAutoShareToggle({ kind, label = "自动分享", onO
     if (busy) return;
     busy = true;
     try {
-      const curCfg = normalizeAutoShareConfig(getAutoShareSnapshot().config);
-      const otherKeys = ["works", "inspirations", "styles", "layouts"].filter((k) => k !== meta.key);
-      const anyOtherOn = otherKeys.some((k) => curCfg[k]?.enabled);
       const patch = { [meta.key]: { enabled: false } };
-      if (!anyOtherOn) patch.enabled = false;
       const res = await api("PATCH", "/api/settings", { autoShare: patch });
       if (res?.settings?.autoShare) {
         applySnapshot({ ...getAutoShareSnapshot(), config: res.settings.autoShare, serverNow: Date.now() });
       }
-      toast(`已关闭「${meta.title}」自动分享`);
+      await fetchAutoShareSnapshot();
+      toast(`已关闭「${meta.title}」自动发布`);
     } catch (e) {
       toast(e.message || "关闭失败");
     } finally {
@@ -1163,11 +901,11 @@ export function createSectionAutoShareToggle({ kind, label = "自动分享", onO
       wrap.appendChild(el("button", {
         type: "button",
         class: "as-sec-toggle is-off",
-        title: `开启「${meta.title}」自动同步（点击先选择默认积分）`,
+        title: `开启「${meta.title}」自动发布（点击选择默认积分）`,
         "aria-pressed": "false",
-        onClick: () => openCategoryPriceDialog(kind, { mode: "enable", onOpenSettings }),
+        onClick: () => openCategoryPriceDialog(kind, { mode: "enable" }),
       },
-        el("span", { class: "as-sec-ico", "aria-hidden": "true" }, "☁"),
+        createPublishIcon("as-sec-ico"),
         el("span", { class: "as-sec-label" }, label),
         el("span", { class: "as-sec-knob", "aria-hidden": "true" })
       ));
@@ -1177,16 +915,16 @@ export function createSectionAutoShareToggle({ kind, label = "自动分享", onO
           type: "button",
           class: "as-sec-price-btn",
           title: `当前默认价 ${price} 积分（点击调整价格）`,
-          onClick: () => openCategoryPriceDialog(kind, { mode: "reprice", onOpenSettings }),
+          onClick: () => openCategoryPriceDialog(kind, { mode: "reprice" }),
         },
-          el("span", { class: "as-sec-ico", "aria-hidden": "true" }, "☁"),
+          createPublishIcon("as-sec-ico"),
           el("span", { class: "as-sec-label" }, `${label} · ${price}分 ▾`)
         ),
         el("button", {
           type: "button",
           class: "as-sec-off-btn",
-          title: `点击一键关闭「${meta.title}」自动同步`,
-          "aria-label": `关闭${meta.title}自动同步`,
+          title: `点击一键关闭「${meta.title}」自动发布`,
+          "aria-label": `关闭${meta.title}自动发布`,
           "aria-pressed": "true",
           onClick: () => turnOffOneClick(),
         }, el("span", { class: "as-sec-knob is-on", "aria-hidden": "true" }))
@@ -1202,4 +940,167 @@ export function createSectionAutoShareToggle({ kind, label = "自动分享", onO
   }
 
   return { el: wrap, destroy: unsub };
+}
+
+/**
+ * First-run welcoming dialog encouraging users to share & earn points so they can
+ * unlock others' styles and prompts, letting them configure the 4 independent switches (#220).
+ */
+export async function openAutoPublishOnboardingDialog(currentSettings = {}) {
+  const existing = normalizeAutoShareConfig(currentSettings?.autoShare);
+  const draft = {
+    works: { enabled: true, defaultPrice: existing.works.defaultPrice },
+    inspirations: { enabled: true, defaultPrice: existing.inspirations.defaultPrice },
+    styles: { enabled: existing.styles.enabled, defaultPrice: existing.styles.defaultPrice },
+    layouts: { enabled: existing.layouts.enabled, defaultPrice: existing.layouts.defaultPrice },
+  };
+
+  let counts = { work: 0, inspiration: 0, style: 0, layout: 0 };
+  try {
+    const prev = await api("GET", "/api/auto-share/scan-preview");
+    if (prev?.counts) counts = prev.counts;
+  } catch {}
+
+  const grid = el("div", { class: "as-onboard-grid" });
+  const confirmBtn = el("button", { type: "button", class: "btn btn-primary" }, "");
+
+  const renderGrid = () => {
+    clear(grid);
+    let selectedCount = 0;
+    for (const kind of ["work", "inspiration", "style", "layout"]) {
+      const meta = CATEGORY_META[kind];
+      const cat = draft[meta.key];
+      if (cat.enabled) selectedCount++;
+
+      const chk = el("input", {
+        type: "checkbox",
+        class: "as-switch-input",
+        checked: Boolean(cat.enabled),
+        "aria-label": `开启${meta.title}自动发布`,
+        onChange: () => {
+          cat.enabled = chk.checked;
+          renderGrid();
+        },
+      });
+
+      const pills = el("div", { class: "as-price-pills" });
+      for (const tier of meta.tiers.slice(0, 5)) {
+        pills.appendChild(el("button", {
+          type: "button",
+          class: `as-price-pill ${cat.defaultPrice === tier ? "is-active" : ""}`,
+          onClick: () => {
+            cat.defaultPrice = tier;
+            renderGrid();
+          },
+        }, `${tier}分`));
+      }
+
+      const histCnt = Number(counts[kind] || 0);
+      grid.appendChild(el("div", { class: `as-onboard-tile ${cat.enabled ? "is-enabled" : ""}` },
+        el("div", { class: "as-cat-head" },
+          el("div", { class: "col", style: { gap: "2px" } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+              el("strong", { class: "as-cat-name" }, meta.title),
+              histCnt > 0 ? el("span", { class: "as-hist-badge" }, `待扫 ${histCnt} 条`) : null
+            ),
+            el("span", { class: "as-cat-desc" }, meta.desc)
+          ),
+          el("label", { class: "as-switch" }, chk, el("span", { class: "as-switch-track", "aria-hidden": "true" }))
+        ),
+        el("div", { class: "as-cat-price-block" },
+          el("div", { class: "as-cat-price-meta" },
+            el("span", { class: "as-cat-price-label" }, "默认解锁价"),
+            el("span", { class: "as-cat-earn" }, `每次被解锁得 +${creatorNetPoints(cat.defaultPrice)} 积分`)
+          ),
+          pills
+        )
+      ));
+    }
+    confirmBtn.textContent = selectedCount > 0
+      ? `开启已选（${selectedCount} 类）并开始创作`
+      : "保持全部关闭，直接开始";
+  };
+
+  renderGrid();
+
+  const markDismissed = async () => {
+    try {
+      await api("PATCH", "/api/settings", { autoShareOnboarded: true });
+    } catch {}
+    closeModal();
+  };
+
+  confirmBtn.addEventListener("click", async () => {
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = "正在保存…";
+    try {
+      const res = await api("PATCH", "/api/settings", {
+        autoShareOnboarded: true,
+        autoShare: {
+          works: { enabled: draft.works.enabled, defaultPrice: draft.works.defaultPrice },
+          inspirations: { enabled: draft.inspirations.enabled, defaultPrice: draft.inspirations.defaultPrice },
+          styles: { enabled: draft.styles.enabled, defaultPrice: draft.styles.defaultPrice },
+          layouts: { enabled: draft.layouts.enabled, defaultPrice: draft.layouts.defaultPrice },
+        },
+      });
+      if (res?.settings?.autoShare) {
+        applySnapshot({ ...getAutoShareSnapshot(), config: res.settings.autoShare, serverNow: Date.now() });
+      }
+      await fetchAutoShareSnapshot();
+      closeModal();
+      const onNames = ["work", "inspiration", "style", "layout"]
+        .filter((k) => draft[CATEGORY_META[k].key].enabled)
+        .map((k) => CATEGORY_META[k].title);
+      if (onNames.length) {
+        toast(`已开启「${onNames.join("、")}」自动发布，随时可在各栏目页头一键关闭`);
+      }
+    } catch (e) {
+      toast(e.message || "保存失败");
+      confirmBtn.disabled = false;
+      renderGrid();
+    }
+  });
+
+  const body = el("div", { class: "col as-onboard-body" },
+    el("div", { class: "as-onboard-hero" },
+      el("strong", { class: "as-onboard-lead" }, "分享你的好作品，换取社区更多好画风与提示词"),
+      el("p", { class: "as-onboard-copy" },
+        "手绘风是一个创作者互助社区：开启「自动发布」后，你创作的作品、灵感和自建画风会按你设定的积分自动上架，他人每次解锁你可获得 ",
+        el("strong", null, "80% 积分分成"),
+        "——用赚来的积分，就能持续解锁更多大神的精选画风与提示词。"
+      )
+    ),
+    grid,
+    el("div", { class: "as-dialog-safety" },
+      el("span", null, "🛡 每次发布前均有 30 秒缓冲可随时跳过 · 含上传参考图或改图自动保持私有 · 日后可在各栏目页头随时一键关闭")
+    )
+  );
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    };
+    showModal("开启自动发布，分享赚积分", body, [
+      el("button", {
+        type: "button",
+        class: "btn",
+        onClick: async () => {
+          await markDismissed();
+          finish();
+        },
+      }, "暂不开启"),
+      confirmBtn,
+    ], {
+      className: "modal-auto-publish-onboard",
+      onClose: () => {
+        // Persist dismissed flag if closed via Esc/backdrop so it never nags twice
+        api("PATCH", "/api/settings", { autoShareOnboarded: true }).catch(() => {});
+        finish();
+      },
+    });
+  });
 }

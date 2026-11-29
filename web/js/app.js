@@ -1,6 +1,6 @@
 import { api, clear, closeModal, connectEvents, el, getToken, installDialogLightDismiss, money, onEvent, openURL, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
 import { economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
-import { startAutoShareTopbarSync } from "./autoshare.js";
+import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./autoshare.js";
 import { initPalette } from "./palette.js";
 import { fallbackPluginIcon } from "./plugin-icons.js";
 import { mountPluginFrame } from "./plugins-host.js";
@@ -873,9 +873,7 @@ async function start() {
 
   connectEvents();
   initPalette(ctx);
-  startAutoShareTopbarSync({
-    onOpenSettings: () => go("settings", { tab: "settings-preferences", focusAutoShare: true }),
-  });
+  startAutoShareTopbarSync();
   await refreshNav();
   await refreshTopbar();
 
@@ -900,6 +898,9 @@ async function start() {
         if (currentView === "settings") go("settings", currentParams);
       },
     });
+  }
+  if (!settRes.settings?.autoShareOnboarded) {
+    await openAutoPublishOnboardingDialog(settRes.settings || {});
   }
 }
 

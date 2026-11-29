@@ -260,28 +260,13 @@
     return fallback || "ChatGPT 灵感";
   }
 
-  function buildMergedPrompt(userPrompt, assistantPrompt) {
-    const u = cleanText(userPrompt);
-    const a = cleanText(assistantPrompt);
-    if (u && a && u !== a && !a.includes(u) && !u.includes(a)) {
-      return `[用户要求]\n${u}\n\n[助手提示词]\n${a}`;
-    }
-    return a || u;
-  }
-
-  function pickAssistantPromptCandidate(turnEl, images) {
+  function pickVisibleTurnFallbackPrompt(turnEl) {
     const codeBlocks = extractCodeBlocks(turnEl);
     if (codeBlocks.length === 1) {
       return codeBlocks[0].text;
     }
     if (codeBlocks.length > 1) {
       return codeBlocks.map((b, idx) => (b.heading ? `${b.heading}\n${b.text}` : `[提示词 ${idx + 1}]\n${b.text}`)).join("\n\n");
-    }
-    const richAlts = images
-      .map((im) => String(im.alt || "").trim())
-      .filter((a) => !isGenericAlt(a));
-    if (richAlts.length) {
-      return Array.from(new Set(richAlts)).join("\n\n");
     }
     const prose = readElementCleanText(turnEl);
     if (prose.length >= 24 && !CHATTER_ONLY_RE.test(prose)) {
@@ -349,20 +334,19 @@
     images.forEach((im, idx) => {
       const card = im.el.closest("a[href], figure, [role='listitem'], [data-testid]");
       const linkHref = card && card.tagName === "A" ? card.href : (card?.querySelector?.("a[href]")?.href || "");
-      const richAlt = !isGenericAlt(im.alt) ? im.alt : "";
       const captionEl = card?.querySelector?.("figcaption, p");
       const caption = captionEl ? readElementCleanText(captionEl) : "";
-      const prompt = richAlt || caption || "";
       groups.push({
         id: `cgpt-lib-${idx + 1}`,
         kind: "image_group",
         turnIndex: idx + 1,
         turnEl: card || im.el,
-        title: deriveTitle(prompt, `${pageTitle} #${idx + 1}`),
+        title: deriveTitle(caption, `${pageTitle} #${idx + 1}`),
         userPrompt: "",
-        assistantPrompt: prompt,
-        promptMode: "assistant",
-        prompt,
+        assistantPrompt: "",
+        promptMode: "user",
+        usedFallbackPrompt: Boolean(caption),
+        prompt: caption,
         images: [{ ...im, checked: true }],
         sourceUrl: linkHref || location.href,
         checked: true,
@@ -412,17 +396,8 @@
           if (isShortFollowup(userPrompt) && lastDetailedPrompt) {
             userPrompt = lastDetailedPrompt;
           }
-          const assistantPrompt = pickAssistantPromptCandidate(t.contentEl, images);
-
-          let promptMode = "user";
-          let prompt = userPrompt;
-          if (!userPrompt && assistantPrompt) {
-            promptMode = "assistant";
-            prompt = assistantPrompt;
-          } else if (userPrompt && assistantPrompt && userPrompt.length < 28 && assistantPrompt.length > userPrompt.length * 1.6) {
-            promptMode = "assistant";
-            prompt = assistantPrompt;
-          }
+          // Only use the prompt visibly written on the webpage (never hidden/translated tool prompts) (#228).
+          const prompt = userPrompt || pickVisibleTurnFallbackPrompt(t.contentEl);
 
           groups.push({
             id: `cgpt-g-${groupSeq}`,
@@ -431,8 +406,8 @@
             turnEl: t.el,
             title: deriveTitle(prompt, `ChatGPT 灵感组 #${groupSeq}`),
             userPrompt,
-            assistantPrompt,
-            promptMode,
+            assistantPrompt: "",
+            promptMode: "user",
             prompt,
             images,
             sourceUrl: location.href,
@@ -440,10 +415,6 @@
             status: "idle",
             statusText: "",
           });
-
-          if (assistantPrompt.length >= 24) {
-            lastDetailedPrompt = assistantPrompt;
-          }
           continue;
         }
 
@@ -896,15 +867,13 @@
 
   function applySingleMatchToGroup(g, match) {
     const nextUser = cleanText(match.userPrompt || "");
-    const nextGen = cleanText(match.genPrompt || "");
+    const fallbackPrompt = cleanText(match.fallbackPrompt || "");
     let changed = false;
 
+    // Keep only the original user prompt written on the ChatGPT webpage;
+    // never overwrite with ChatGPT's hidden/translated image_gen tool prompt (#228).
     if (nextUser && (!g.userPrompt || nextUser.length > g.userPrompt.length)) {
       g.userPrompt = nextUser;
-      changed = true;
-    }
-    if (nextGen && (!g.assistantPrompt || nextGen.length > g.assistantPrompt.length)) {
-      g.assistantPrompt = nextGen;
       changed = true;
     }
     if (match.conversationUrl && (!g.sourceUrl || g.sourceUrl === location.href)) {
@@ -921,27 +890,24 @@
       });
     }
 
-    if (changed && !g.userEdited) {
-      if (!cleanText(g.prompt)) {
-        if (g.assistantPrompt && (!g.userPrompt || g.assistantPrompt.length > g.userPrompt.length * 1.4)) {
-          g.promptMode = "assistant";
-          g.prompt = g.assistantPrompt;
-        } else if (g.userPrompt) {
-          g.promptMode = "user";
+    if (!g.userEdited) {
+      if (g.userPrompt && (g.prompt !== g.userPrompt)) {
+        // Always prefer the user's original webpage prompt (even if a shorter/fallback placeholder was present)
+        if (!cleanText(g.prompt) || g.usedFallbackPrompt || g.userPrompt.length > g.prompt.length) {
           g.prompt = g.userPrompt;
-        } else if (g.assistantPrompt) {
-          g.promptMode = "assistant";
-          g.prompt = g.assistantPrompt;
+          g.promptMode = "user";
+          g.usedFallbackPrompt = false;
+          changed = true;
         }
-      } else if (g.promptMode === "user" && g.userPrompt && g.userPrompt.length > g.prompt.length) {
-        g.prompt = g.userPrompt;
-      } else if (g.promptMode === "assistant" && g.assistantPrompt && g.assistantPrompt.length > g.prompt.length) {
-        g.prompt = g.assistantPrompt;
+      } else if (!cleanText(g.prompt) && fallbackPrompt) {
+        g.prompt = fallbackPrompt;
+        g.promptMode = "user";
+        g.usedFallbackPrompt = true;
+        changed = true;
       }
-      if (!g.titleEdited && cleanText(g.prompt)) {
+      if (changed && !g.titleEdited && cleanText(g.prompt)) {
         g.title = deriveTitle(g.prompt, g.title);
       }
-      return true;
     }
     return changed;
   }
@@ -1156,16 +1122,8 @@
 
       seq++;
       const userPrompt = cleanText(entry.userPrompt || "");
-      const assistantPrompt = cleanText(entry.genPrompt || "");
-      let promptMode = "user";
-      let prompt = userPrompt;
-      if (!userPrompt && assistantPrompt) {
-        promptMode = "assistant";
-        prompt = assistantPrompt;
-      } else if (userPrompt && assistantPrompt && assistantPrompt.length > userPrompt.length * 1.4) {
-        promptMode = "assistant";
-        prompt = assistantPrompt;
-      }
+      const fallbackPrompt = cleanText(entry.fallbackPrompt || "");
+      const prompt = userPrompt || fallbackPrompt;
       groups.push({
         id: `cgpt-api-${seq}`,
         kind: "image_group",
@@ -1173,8 +1131,9 @@
         turnEl: null,
         title: deriveTitle(prompt, entry.title || `ChatGPT 灵感组 #${seq}`),
         userPrompt,
-        assistantPrompt,
-        promptMode,
+        assistantPrompt: "",
+        promptMode: "user",
+        usedFallbackPrompt: !userPrompt && Boolean(fallbackPrompt),
         prompt,
         images: resolvedImages,
         sourceUrl: sourceUrl || location.href,
@@ -1332,20 +1291,20 @@
       const directUrl = String(it.url || it.image_url || "").trim();
       const entry = {
         userPrompt: "",
-        genPrompt: prompt || title,
+        fallbackPrompt: title,
         title,
         conversationUrl: cid ? `${location.origin}/c/${cid}` : "",
       };
       byFileId.set(fid, entry);
       if (rawFid && rawFid !== fid) byFileId.set(rawFid, entry);
-      if (cid && (!prompt || prompt.length < 24) && (!visibleFileIds.size || visibleFileIds.has(fid) || visibleFileIds.has(rawFid))) {
+      if (cid && (!visibleFileIds.size || visibleFileIds.has(fid) || visibleFileIds.has(rawFid))) {
         convIdsToFetch.add(cid);
       }
       if (!visibleFileIds.size) {
         apiSyntheticEntries.push({
-          images: [{ fileId: fid, url: directUrl, isSediment: /^file_[0-9a-f]/i.test(fid), prompt }],
+          images: [{ fileId: fid, url: directUrl, isSediment: /^file_[0-9a-f]/i.test(fid), prompt: "" }],
           userPrompt: "",
-          genPrompt: prompt || title,
+          fallbackPrompt: title,
           title,
         });
       }
@@ -2567,41 +2526,14 @@
         card.appendChild(grid);
       }
 
-      // Prompt Source Switcher + Editable Textarea
+      // Editable Prompt Textarea (always keeps the original webpage prompt; no assistant/translated prompt switcher #228)
       const promptBar = document.createElement("div");
       promptBar.className = "prompt-bar";
       const pHint = document.createElement("span");
       pHint.textContent = g.images.length > 1
-        ? `匹配的提示词（勾选的 ${g.images.filter((x) => x.checked).length} 张图将共享此提示词，可直接编辑）：`
-        : "匹配的提示词（可直接编辑）：";
+        ? `提示词（勾选的 ${g.images.filter((x) => x.checked).length} 张图将共享此提示词，可直接编辑）：`
+        : "提示词（可直接编辑）：";
       promptBar.appendChild(pHint);
-
-      if (g.userPrompt && g.assistantPrompt && g.userPrompt !== g.assistantPrompt) {
-        const sw = document.createElement("div");
-        sw.className = "mode-switch";
-        [
-          { mode: "user", label: "用户提示词" },
-          { mode: "assistant", label: "助手提示词" },
-          { mode: "merged", label: "合并两者" },
-        ].forEach((m) => {
-          const mb = document.createElement("button");
-          mb.type = "button";
-          mb.className = "mode-btn" + (g.promptMode === m.mode ? " is-active" : "");
-          mb.textContent = m.label;
-          mb.disabled = state.importing;
-          mb.addEventListener("click", () => {
-            g.promptMode = m.mode;
-            g.prompt = m.mode === "user"
-              ? g.userPrompt
-              : m.mode === "assistant"
-                ? g.assistantPrompt
-                : buildMergedPrompt(g.userPrompt, g.assistantPrompt);
-            renderGroupList();
-          });
-          sw.appendChild(mb);
-        });
-        promptBar.appendChild(sw);
-      }
 
       const ta = document.createElement("textarea");
       ta.className = "group-prompt-ta";

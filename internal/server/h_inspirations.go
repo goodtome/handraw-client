@@ -1202,7 +1202,22 @@ func (s *Server) inspirationsPatch(w http.ResponseWriter, r *http.Request) (any,
 		return nil, err
 	}
 	s.Emit("inspirations", map[string]any{"updated": true, "id": item.ID})
-	return map[string]any{"ok": true, "item": item}, nil
+	resp := map[string]any{"ok": true, "item": item}
+	contentChanged := body.Title != nil || body.Prompt != nil || body.PromptZh != nil ||
+		body.Notes != nil || body.Tags != nil || body.Slots != nil ||
+		body.SuggestedStyle != nil || body.SourceURL != nil || body.Recipe != nil
+	if contentChanged && item.PublishedID != "" && s.Site != nil && s.Site.LoggedIn() {
+		syncCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		synced, syncErr := s.syncPublishedInspirationOnline(syncCtx, item)
+		cancel()
+		if synced {
+			resp["cloudSynced"] = true
+		} else if syncErr != nil {
+			resp["cloudSynced"] = false
+			resp["cloudSyncError"] = syncErr.Error()
+		}
+	}
+	return resp, nil
 }
 
 // cleanupInspirationLocalImage removes a cached inspiration image ONLY when it
@@ -1724,7 +1739,19 @@ func (s *Server) inspirationsOrganize(w http.ResponseWriter, r *http.Request) (a
 	}
 	s.Emit("inspirations", map[string]any{"updated": true, "organized": true, "id": org.ID})
 	s.MaybeScheduleInspirationAutoShare(org, false, 0)
-	return map[string]any{"ok": true, "item": org}, nil
+	resp := map[string]any{"ok": true, "item": org}
+	if org.PublishedID != "" && s.Site != nil && s.Site.LoggedIn() {
+		syncCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		synced, syncErr := s.syncPublishedInspirationOnline(syncCtx, org)
+		cancel()
+		if synced {
+			resp["cloudSynced"] = true
+		} else if syncErr != nil {
+			resp["cloudSynced"] = false
+			resp["cloudSyncError"] = syncErr.Error()
+		}
+	}
+	return resp, nil
 }
 
 type inspirationPublishOptions struct {
@@ -1757,14 +1784,45 @@ func (s *Server) publishInspirationInternal(ctx context.Context, id string, body
 		return nil, err
 	}
 	if cur.PublishedID != "" {
-		return map[string]any{
+		// Sync any local edits/prompt updates to the already-published online inspiration (#223).
+		d := cur.inspirationData
+		if strings.TrimSpace(body.Title) != "" {
+			d.Title = strings.TrimSpace(body.Title)
+		}
+		if strings.TrimSpace(body.Prompt) != "" {
+			d.Prompt = strings.TrimSpace(body.Prompt)
+		}
+		if strings.TrimSpace(body.Notes) != "" {
+			d.Notes = strings.TrimSpace(body.Notes)
+		}
+		if len(body.Tags) > 0 {
+			d.Tags = normalizeInspirationTags(body.Tags)
+		}
+		if strings.TrimSpace(body.SourceURL) != "" {
+			d.SourceURL = strings.TrimSpace(body.SourceURL)
+		}
+		updatedItem, _ := s.saveInspiration(id, d)
+		synced, syncErr := s.syncPublishedInspirationOnline(ctx, updatedItem)
+		if body.Price >= 1 && body.Price <= 20 && body.Price != cur.PublishedPrice {
+			if _, pErr := s.Site.Send(ctx, http.MethodPost, "/api/inspirations/"+url.PathEscape(cur.PublishedID)+"/pricing", map[string]any{"price": body.Price}); pErr == nil {
+				d.PublishedPrice = body.Price
+				updatedItem, _ = s.saveInspiration(id, d)
+			}
+		}
+		s.Emit("inspirations", map[string]any{"updated": true, "id": id})
+		out := map[string]any{
 			"ok":               true,
 			"id":               cur.PublishedID,
 			"url":              cur.PublishedURL,
 			"fullUrl":          cur.PublishedURL,
-			"item":             cur,
+			"item":             updatedItem,
 			"alreadyPublished": true,
-		}, nil
+			"cloudSynced":      synced,
+		}
+		if syncErr != nil {
+			out["cloudSyncError"] = syncErr.Error()
+		}
+		return out, nil
 	}
 	if body.Price < 1 || body.Price > 20 {
 		return nil, bad("灵感提示词须设置 1~20 积分解锁，暂不支持免费分享")
@@ -1893,6 +1951,117 @@ func (s *Server) publishInspirationInternal(ctx context.Context, id string, body
 	resp["item"] = updated
 	resp["fullUrl"] = pubURL
 	return resp, nil
+}
+
+// syncPublishedInspirationOnline pushes updated prompt & metadata for an already
+// published local inspiration to handraw-style.com (#223 / handraw-web#627).
+func (s *Server) syncPublishedInspirationOnline(ctx context.Context, item inspirationItem) (bool, error) {
+	pubID := strings.TrimSpace(item.PublishedID)
+	if pubID == "" || s.Site == nil || !s.Site.LoggedIn() {
+		return false, nil
+	}
+	promptTxt := strings.TrimSpace(firstStr(item.Prompt, item.PromptZh, item.RawText))
+	if promptTxt == "" {
+		return false, nil
+	}
+	payload := map[string]any{
+		"title":          firstStr(strings.TrimSpace(item.Title), "灵感分享"),
+		"prompt":         promptTxt,
+		"promptZh":       strings.TrimSpace(item.PromptZh),
+		"notes":          strings.TrimSpace(item.Notes),
+		"slots":          item.Slots,
+		"tags":           item.Tags,
+		"suggestedStyle": strings.TrimSpace(item.SuggestedStyle),
+		"sourceAuthor":   strings.TrimSpace(item.SourceAuthor),
+	}
+	if len(item.Recipe) > 0 {
+		payload["recipe"] = item.Recipe
+	}
+	srcURL := strings.TrimSpace(firstStr(item.SourceURL, extractFirstNetworkURL(item.RawText, item.Prompt)))
+	if srcURL != "" {
+		payload["sourceUrl"] = srcURL
+	}
+	_, err := s.Site.Send(ctx, http.MethodPost, "/api/inspirations/"+url.PathEscape(pubID)+"/update", payload)
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Server) inspirationsSyncPublished(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	_ = decode(r, &body)
+
+	var targets []inspirationItem
+	if len(body.IDs) > 0 {
+		seen := map[string]bool{}
+		for _, rawID := range body.IDs {
+			id := strings.TrimSpace(rawID)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			if it, err := s.readInspiration(id); err == nil && it.PublishedID != "" {
+				targets = append(targets, it)
+			}
+		}
+	} else {
+		docs, err := s.DB.ListDocs("inspiration", false)
+		if err != nil {
+			return nil, err
+		}
+		for _, doc := range docs {
+			var d inspirationData
+			if err := json.Unmarshal(doc.Data, &d); err != nil {
+				continue
+			}
+			if strings.TrimSpace(d.PublishedID) == "" {
+				continue
+			}
+			targets = append(targets, inspirationItem{
+				ID:              doc.ID,
+				UpdatedAt:       doc.UpdatedAt,
+				inspirationData: d,
+			})
+		}
+	}
+
+	synced := 0
+	failed := 0
+	var errs []map[string]any
+	for _, it := range targets {
+		cctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		ok, err := s.syncPublishedInspirationOnline(cctx, it)
+		cancel()
+		if ok {
+			synced++
+		} else {
+			failed++
+			if len(errs) < 20 {
+				msg := "unknown"
+				if err != nil {
+					msg = err.Error()
+				}
+				errs = append(errs, map[string]any{
+					"id":          it.ID,
+					"publishedId": it.PublishedID,
+					"error":       msg,
+				})
+			}
+		}
+	}
+	return map[string]any{
+		"ok":     true,
+		"total":  len(targets),
+		"synced": synced,
+		"failed": failed,
+		"errors": errs,
+	}, nil
 }
 
 func (s *Server) clipTokenRotate(w http.ResponseWriter, r *http.Request) (any, error) {

@@ -1488,7 +1488,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
           const r = await api("POST", `/api/inspirations/${encodeURIComponent(cur.id)}/organize`, {});
           if (r.item) {
             cur = r.item;
-            toast("AI 已提炼干净提示词、中文版与可替换变量！");
+            toast(r.cloudSynced ? "AI 已整理并同步更新线上灵感！" : "AI 已提炼干净提示词、中文版与可替换变量！");
             onChanged?.();
             renderModal();
           }

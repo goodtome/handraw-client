@@ -777,3 +777,85 @@ func TestInspirationCustomFoldersBatchMoveAndMultiTagFilter(t *testing.T) {
 		t.Fatalf("expected legacy ungrouped item backfilled to 插画绘本, got folder=%q err=%v", gotLegacy.Folder, err)
 	}
 }
+
+func TestInspirationsLocalLikeFavoriteAndSiteLikeProxy(t *testing.T) {
+	var likedTargetType, likedTargetID string
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/interactions/like" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			likedTargetType, _ = body["targetType"].(string)
+			likedTargetID, _ = body["id"].(string)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"targetType":"inspiration","targetId":"insp_remote_1","liked":true,"likes":4}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockSite.Close()
+
+	srv, cancel := setupTestServer(t, mockSite.URL)
+	defer cancel()
+	h := srv.Handler()
+
+	it1, err := srv.saveInspiration("", inspirationData{Title: "灵感甲", Prompt: "prompt a", Source: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = srv.saveInspiration("", inspirationData{Title: "灵感乙", Prompt: "prompt b", Source: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Toggle local liked & favorite via PATCH /api/inspirations/{id}
+	patchRec := doReq(t, h, srv.Token, http.MethodPatch, "/api/inspirations/"+it1.ID, map[string]any{
+		"liked":    true,
+		"favorite": true,
+	})
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("patch like/favorite failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	got1, err := srv.readInspiration(it1.ID)
+	if err != nil || !got1.Liked || !got1.Favorite {
+		t.Fatalf("expected liked=true favorite=true persisted, got liked=%v fav=%v err=%v", got1.Liked, got1.Favorite, err)
+	}
+
+	// GET /api/inspirations?favorite=1 returns only favorited items and reports favoriteCount
+	favRec := doReq(t, h, srv.Token, http.MethodGet, "/api/inspirations?favorite=1", nil)
+	if favRec.Code != http.StatusOK {
+		t.Fatalf("list favorite=1 failed: %d %s", favRec.Code, favRec.Body.String())
+	}
+	var favResp struct {
+		FavoriteCount int               `json:"favoriteCount"`
+		Items         []inspirationItem `json:"items"`
+	}
+	_ = json.Unmarshal(favRec.Body.Bytes(), &favResp)
+	if favResp.FavoriteCount != 1 || len(favResp.Items) != 1 || favResp.Items[0].ID != it1.ID {
+		t.Fatalf("expected favoriteCount=1 and only it1, got count=%d items=%+v", favResp.FavoriteCount, favResp.Items)
+	}
+
+	// Logged-out POST /api/site/interactions/like returns 401
+	_ = secrets.Delete(secrets.SiteToken)
+	unauthRec := doReq(t, h, srv.Token, http.MethodPost, "/api/site/interactions/like", map[string]any{
+		"targetType": "inspiration",
+		"id":         "insp_remote_1",
+	})
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when logged out, got %d %s", unauthRec.Code, unauthRec.Body.String())
+	}
+
+	// Logged-in POST /api/site/interactions/like forwards to site
+	_ = secrets.Set(secrets.SiteToken, "hwt_like_test")
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+	likeRec := doReq(t, h, srv.Token, http.MethodPost, "/api/site/interactions/like", map[string]any{
+		"targetType": "inspiration",
+		"id":         "insp_remote_1",
+		"action":     "set",
+	})
+	if likeRec.Code != http.StatusOK {
+		t.Fatalf("site interactions like proxy failed: %d %s", likeRec.Code, likeRec.Body.String())
+	}
+	if likedTargetType != "inspiration" || likedTargetID != "insp_remote_1" {
+		t.Fatalf("expected forwarded targetType=inspiration id=insp_remote_1, got %q %q", likedTargetType, likedTargetID)
+	}
+}

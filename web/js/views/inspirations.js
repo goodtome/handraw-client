@@ -169,8 +169,9 @@ const viewState = {
   q: "",
   folder: "", // "" = all | "__ungrouped__" | custom folder name
   tags: [], // multi-select tag intersection filter
+  onlyFavorited: false,
   vaultPage: 1,
-  plazaFilter: "all:latest", // all:latest | all:popular | unlocked:latest | mine:latest
+  plazaFilter: "all:latest", // all:latest | all:popular | unlocked:latest | favorited:latest | mine:latest
   plazaQ: "",
   plazaPage: 1,
   pageSize: loadSavedPageSize(),
@@ -530,6 +531,9 @@ export async function renderInspirations(root, ctx, params = {}) {
       return;
     }
     if (msg.type === "inspirations" && viewState.tab === "vault") {
+      if (msg.data?.socialOnly && !viewState.onlyFavorited) {
+        return;
+      }
       if (msg.data?.clipped && msg.data?.title) {
         toast(`📌 收到来自浏览器捕手的新灵感：${msg.data.title}`);
       }
@@ -2207,9 +2211,29 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     }, 180);
   });
 
+  let totalVaultFavCount = 0;
+  const favFilterBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm insp-vault-fav-filter" + (viewState.onlyFavorited ? " is-active" : ""),
+    "aria-pressed": viewState.onlyFavorited ? "true" : "false",
+    dataset: { role: "vault-fav-filter" },
+    onClick: () => {
+      viewState.onlyFavorited = !viewState.onlyFavorited;
+      viewState.vaultPage = 1;
+      syncFavFilterUI();
+      loadVault();
+    },
+  }, "♥ 已收藏");
+  const syncFavFilterUI = () => {
+    favFilterBtn.classList.toggle("is-active", Boolean(viewState.onlyFavorited));
+    favFilterBtn.setAttribute("aria-pressed", viewState.onlyFavorited ? "true" : "false");
+    favFilterBtn.textContent = totalVaultFavCount > 0 ? `♥ 已收藏 (${totalVaultFavCount})` : "♥ 已收藏";
+  };
+
   stage.appendChild(el("div", { class: "row insp-vault-toolbar" },
     searchWrap,
     el("div", { class: "row insp-toolbar-actions" },
+      favFilterBtn,
       tagPickerWrap,
       batchToggleBtn
     )
@@ -2643,6 +2667,92 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
                 }, item.publishedId ? "已分享" : "☁ 分享赚积分")
           );
 
+      let vaultSocialBar = null;
+      if (!inBatch) {
+        let localLiked = Boolean(item.liked);
+        let localFav = Boolean(item.favorite);
+        const likeBtn = el("button", {
+          type: "button",
+          class: "insp-social-btn" + (localLiked ? " is-active" : ""),
+          dataset: { role: "vault-like", id: item.id },
+          "aria-pressed": localLiked ? "true" : "false",
+          title: localLiked ? "取消点赞" : "点赞这条灵感",
+        }, localLiked ? "👍 已赞" : "👍 赞");
+        const favBtn = el("button", {
+          type: "button",
+          class: "insp-social-btn" + (localFav ? " is-active" : ""),
+          dataset: { role: "vault-fav", id: item.id },
+          "aria-pressed": localFav ? "true" : "false",
+          title: localFav ? "取消收藏" : "收藏这条灵感",
+        }, localFav ? "♥ 已收藏" : "♡ 收藏");
+
+        const syncLocalSocialBtns = () => {
+          likeBtn.classList.toggle("is-active", localLiked);
+          likeBtn.setAttribute("aria-pressed", localLiked ? "true" : "false");
+          likeBtn.title = localLiked ? "取消点赞" : "点赞这条灵感";
+          likeBtn.textContent = localLiked ? "👍 已赞" : "👍 赞";
+          favBtn.classList.toggle("is-active", localFav);
+          favBtn.setAttribute("aria-pressed", localFav ? "true" : "false");
+          favBtn.title = localFav ? "取消收藏" : "收藏这条灵感";
+          favBtn.textContent = localFav ? "♥ 已收藏" : "♡ 收藏";
+        };
+
+        likeBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (likeBtn.disabled) return;
+          const prev = localLiked;
+          localLiked = !prev;
+          item.liked = localLiked;
+          syncLocalSocialBtns();
+          likeBtn.disabled = true;
+          try {
+            await api("PATCH", `/api/inspirations/${encodeURIComponent(item.id)}`, { liked: localLiked });
+          } catch (err) {
+            localLiked = prev;
+            item.liked = prev;
+            syncLocalSocialBtns();
+            toast(err?.message || "点赞操作失败");
+          } finally {
+            likeBtn.disabled = false;
+          }
+        });
+
+        favBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (favBtn.disabled) return;
+          const prev = localFav;
+          localFav = !prev;
+          item.favorite = localFav;
+          totalVaultFavCount = Math.max(0, totalVaultFavCount + (localFav ? 1 : -1));
+          syncLocalSocialBtns();
+          syncFavFilterUI();
+          favBtn.disabled = true;
+          try {
+            await api("PATCH", `/api/inspirations/${encodeURIComponent(item.id)}`, { favorite: localFav });
+            toast(localFav ? `♥ 已收藏「${item.title || "灵感"}」` : "已取消收藏");
+            if (viewState.onlyFavorited && !localFav) {
+              loadVault();
+            }
+          } catch (err) {
+            localFav = prev;
+            item.favorite = prev;
+            totalVaultFavCount = Math.max(0, totalVaultFavCount + (prev ? 1 : -1));
+            syncLocalSocialBtns();
+            syncFavFilterUI();
+            toast(err?.message || "收藏操作失败");
+          } finally {
+            favBtn.disabled = false;
+          }
+        });
+
+        vaultSocialBar = el("div", { class: "insp-social-bar" },
+          el("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 } },
+            item.sourceAuthor ? `出处 ${item.sourceAuthor}` : (SOURCE_LABELS[item.source] || "本地灵感")
+          ),
+          el("div", { class: "insp-social-actions" }, likeBtn, favBtn)
+        );
+      }
+
       const cardEl = el("article", {
         class: "style-card insp-card"
           + (inBatch ? " is-batch" : "")
@@ -2695,6 +2805,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
               : null
           )
         ),
+        vaultSocialBar,
         footerEl
       );
 
@@ -2729,10 +2840,11 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     if (viewState.q) qs.set("q", viewState.q);
     if (viewState.folder) qs.set("folder", viewState.folder);
     if (viewState.tags.length > 0) qs.set("tags", viewState.tags.join(","));
-    const usePrefetched = Boolean(initialRes) && !viewState.q && !viewState.folder && viewState.tags.length === 0;
+    if (viewState.onlyFavorited) qs.set("favorite", "1");
+    const usePrefetched = Boolean(initialRes) && !viewState.q && !viewState.folder && viewState.tags.length === 0 && !viewState.onlyFavorited;
     const res = usePrefetched
       ? initialRes
-      : await api("GET", `/api/inspirations?${qs.toString()}`).catch(() => ({ items: [], tags: [], folderItems: [], folders: [], totalCount: 0, ungroupedCount: 0 }));
+      : await api("GET", `/api/inspirations?${qs.toString()}`).catch(() => ({ items: [], tags: [], folderItems: [], folders: [], totalCount: 0, favoriteCount: 0, ungroupedCount: 0 }));
     initialRes = null;
     if (mySeq !== loadSeq) return;
     latestRes = res;
@@ -2748,6 +2860,8 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     allFineTags = Array.isArray(res.tags) ? res.tags : [];
     folderItems = Array.isArray(res.folderItems) ? res.folderItems : [];
     totalVaultCount = Number(res.totalCount ?? (res.items || []).length);
+    totalVaultFavCount = Number(res.favoriteCount ?? 0);
+    syncFavFilterUI();
     const ungroupedCount = Number(res.ungroupedCount ?? 0);
 
     // If active custom folder was deleted externally, reset to all
@@ -2880,6 +2994,7 @@ async function renderPlazaTab(stage, ctx) {
       ["all:latest", "最新上架"],
       ["all:popular", "热门解锁"],
       ["unlocked:latest", "我已解锁"],
+      ["favorited:latest", "♥ 我收藏的"],
       ["mine:latest", "我发布的"],
     ].forEach(([val, lbl]) => {
       pricePills.appendChild(el("button", {
@@ -2957,6 +3072,124 @@ async function renderPlazaTab(stage, ctx) {
         const imgUrl = rawImg ? (/^https?:\/\//i.test(rawImg) ? rawImg : `${siteBase}/${rawImg.replace(/^\/+/, "")}`) : "";
         const price = Number(it.price || 0);
         const locked = Boolean(it.promptLocked);
+        let liked = Boolean(it.liked);
+        let likeCnt = Math.max(0, Number(it.likes ?? it.likeCount ?? 0));
+        let favorited = Boolean(it.favorited || it.collected);
+        let favCnt = Math.max(0, Number(it.favorites ?? it.favoriteCount ?? 0));
+
+        const likeBtn = el("button", {
+          type: "button",
+          class: "insp-social-btn" + (liked ? " is-active" : ""),
+          dataset: { role: "plaza-like", id: it.id },
+          "aria-pressed": liked ? "true" : "false",
+          title: liked ? "取消点赞" : "点赞这条灵感",
+        }, `👍 ${likeCnt}`);
+        const favBtn = el("button", {
+          type: "button",
+          class: "insp-social-btn" + (favorited ? " is-active" : ""),
+          dataset: { role: "plaza-fav", id: it.id },
+          "aria-pressed": favorited ? "true" : "false",
+          title: favorited ? "取消收藏" : "收藏这条灵感",
+        }, `${favorited ? "♥" : "♡"} ${favCnt}`);
+
+        const syncPlazaSocial = () => {
+          likeBtn.classList.toggle("is-active", liked);
+          likeBtn.setAttribute("aria-pressed", liked ? "true" : "false");
+          likeBtn.title = liked ? "取消点赞" : "点赞这条灵感";
+          likeBtn.textContent = `👍 ${likeCnt}`;
+          favBtn.classList.toggle("is-active", favorited);
+          favBtn.setAttribute("aria-pressed", favorited ? "true" : "false");
+          favBtn.title = favorited ? "取消收藏" : "收藏这条灵感";
+          favBtn.textContent = `${favorited ? "♥" : "♡"} ${favCnt}`;
+        };
+
+        likeBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (likeBtn.disabled) return;
+          const prevLiked = liked;
+          const prevCnt = likeCnt;
+          liked = !prevLiked;
+          likeCnt = Math.max(0, prevCnt + (liked ? 1 : -1));
+          it.liked = liked;
+          it.likes = likeCnt;
+          it.likeCount = likeCnt;
+          syncPlazaSocial();
+          likeBtn.disabled = true;
+          try {
+            const resp = await api("POST", "/api/site/interactions/like", {
+              targetType: "inspiration",
+              id: it.id,
+              action: liked ? "set" : "unset",
+            });
+            if (resp && resp.likes != null) likeCnt = Number(resp.likes);
+            if (resp && resp.liked != null) liked = Boolean(resp.liked);
+            it.liked = liked;
+            it.likes = likeCnt;
+            it.likeCount = likeCnt;
+            syncPlazaSocial();
+            if (resp?.rewarded > 0) {
+              toast(`👍 已点赞「${it.title || "灵感"}」！首次点赞激励 +${resp.rewarded} 积分`);
+            }
+          } catch (err) {
+            liked = prevLiked;
+            likeCnt = prevCnt;
+            it.liked = prevLiked;
+            it.likes = prevCnt;
+            it.likeCount = prevCnt;
+            syncPlazaSocial();
+            const msg = err?.message || "点赞失败";
+            toast(/登录|401|未登录/i.test(msg) ? "请先登录手绘风账号后再点赞" : msg);
+          } finally {
+            likeBtn.disabled = false;
+          }
+        });
+
+        favBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (favBtn.disabled) return;
+          const prevFav = favorited;
+          const prevCnt = favCnt;
+          favorited = !prevFav;
+          favCnt = Math.max(0, prevCnt + (favorited ? 1 : -1));
+          it.favorited = favorited;
+          it.collected = favorited;
+          it.favorites = favCnt;
+          it.favoriteCount = favCnt;
+          syncPlazaSocial();
+          favBtn.disabled = true;
+          try {
+            const resp = await api("POST", "/api/site/collections/toggle", {
+              bucket: "inspirations",
+              id: it.id,
+              title: it.title || it.id,
+              action: favorited ? "set" : "unset",
+            });
+            if (resp && resp.favorites != null) favCnt = Number(resp.favorites);
+            if (resp && resp.collected != null) favorited = Boolean(resp.collected);
+            it.favorited = favorited;
+            it.collected = favorited;
+            it.favorites = favCnt;
+            it.favoriteCount = favCnt;
+            syncPlazaSocial();
+            toast(favorited ? `♥ 已收藏「${it.title || "灵感"}」` : "已取消收藏");
+            if (String(viewState.plazaFilter || "").startsWith("favorited:") && !favorited) {
+              loadPlaza();
+            }
+          } catch (err) {
+            favorited = prevFav;
+            favCnt = prevCnt;
+            it.favorited = prevFav;
+            it.collected = prevFav;
+            it.favorites = prevCnt;
+            it.favoriteCount = prevCnt;
+            syncPlazaSocial();
+            const msg = err?.message || "收藏失败";
+            toast(/登录|401|未登录/i.test(msg) ? "请先登录手绘风账号后再收藏" : msg);
+          } finally {
+            favBtn.disabled = false;
+          }
+        });
+
         return el("article", {
           class: "style-card insp-card",
           onClick: () => openInspirationRemixModal(it.id, ctx, { title: it.title, siteBase, onUnlocked: loadPlaza }),
@@ -2968,8 +3201,11 @@ async function renderPlazaTab(stage, ctx) {
               el("span", { class: "muted", style: { fontSize: "11.5px" } }, `${it.unlockCount || 0} 解锁 · 💬 ${it.commentCount || 0}`)
             ),
             el("div", { class: "style-name", title: it.title }, it.title || "社区灵感"),
-            it.promptPreview ? el("p", { class: "style-traits insp-excerpt" }, it.promptPreview) : null,
-            el("div", { class: "muted", style: { fontSize: "11.5px", marginTop: "4px" } }, it.authorName || it.sourceAuthor || "社区创作者")
+            it.promptPreview ? el("p", { class: "style-traits insp-excerpt" }, it.promptPreview) : null
+          ),
+          el("div", { class: "insp-social-bar" },
+            el("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 } }, it.authorName || it.sourceAuthor || "社区创作者"),
+            el("div", { class: "insp-social-actions" }, likeBtn, favBtn)
           )
         );
       });

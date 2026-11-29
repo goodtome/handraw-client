@@ -2963,6 +2963,58 @@ dialog::backdrop {
   flex: 1;
   justify-content: center;
 }
+.insp-social-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.insp-social-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.insp-social-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--paper);
+  color: var(--ink-soft, var(--ink));
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+.insp-social-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft, rgba(183, 66, 39, 0.08));
+}
+.insp-social-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(183, 66, 39, 0.1));
+  color: var(--accent);
+}
+.insp-social-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.insp-vault-fav-filter.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(183, 66, 39, 0.1));
+  color: var(--accent);
+}
 
 .insp-modal-layout {
   display: grid;

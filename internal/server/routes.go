@@ -215,6 +215,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/account/level", s.h(s.accountLevel))
 	m.HandleFunc("GET /api/site/collections", s.h(s.siteCollections))
 	m.HandleFunc("POST /api/site/collections/toggle", s.h(s.siteCollectionsToggle))
+	m.HandleFunc("POST /api/site/interactions/like", s.h(s.siteInteractionsLike))
 	m.HandleFunc("GET /api/site/history", s.h(s.siteHistory))
 	m.HandleFunc("GET /api/site/discover", s.h(s.siteDiscover))
 	m.HandleFunc("GET /api/site/works/{id}", s.h(s.siteWorkDetail))

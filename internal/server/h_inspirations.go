@@ -59,6 +59,8 @@ type inspirationData struct {
 	RefSpecs       []RunRefMeta      `json:"refSpecs,omitempty"`
 	SuggestedStyle string            `json:"suggestedStyle,omitempty"`
 	AIOrganized    bool              `json:"aiOrganized,omitempty"`
+	Favorite       bool              `json:"favorite,omitempty"`
+	Liked          bool              `json:"liked,omitempty"`
 	CreatedAt      string            `json:"createdAt,omitempty"`
 }
 
@@ -476,6 +478,7 @@ func (s *Server) inspirationsList(w http.ResponseWriter, r *http.Request) (any, 
 	srcFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source")))
 	folderFilter := strings.TrimSpace(r.URL.Query().Get("folder"))
 	categoryFilter := strings.TrimSpace(r.URL.Query().Get("category"))
+	favOnly := r.URL.Query().Get("favorite") == "1" || strings.EqualFold(r.URL.Query().Get("favorite"), "true")
 	var tagFilters []string
 	seenTagFilter := map[string]bool{}
 	addTagFilter := func(raw string) {
@@ -501,6 +504,7 @@ func (s *Server) inspirationsList(w http.ResponseWriter, r *http.Request) (any, 
 
 	folderCounts := map[string]int{}
 	ungroupedCount := 0
+	favoriteCount := 0
 	tagsSet := map[string]int{}
 	catsSet := map[string]int{}
 	totalCount := 0
@@ -514,6 +518,9 @@ func (s *Server) inspirationsList(w http.ResponseWriter, r *http.Request) (any, 
 		}
 		data.Folder = strings.TrimSpace(data.Folder)
 		totalCount++
+		if data.Favorite {
+			favoriteCount++
+		}
 		cat := inferInspirationCategory(data)
 		catsSet[cat]++
 		if data.Folder == "" {
@@ -546,6 +553,9 @@ func (s *Server) inspirationsList(w http.ResponseWriter, r *http.Request) (any, 
 			}
 		}
 		if !matchesFolder {
+			continue
+		}
+		if favOnly && !data.Favorite {
 			continue
 		}
 		if categoryFilter != "" && categoryFilter != "all" && cat != categoryFilter {
@@ -658,6 +668,7 @@ func (s *Server) inspirationsList(w http.ResponseWriter, r *http.Request) (any, 
 		"ok":                  true,
 		"items":               items,
 		"totalCount":          totalCount,
+		"favoriteCount":       favoriteCount,
 		"ungroupedCount":      ungroupedCount,
 		"folderItems":         folderItems,
 		"categories":          categories,
@@ -1150,6 +1161,8 @@ func (s *Server) inspirationsPatch(w http.ResponseWriter, r *http.Request) (any,
 		SuggestedStyle *string            `json:"suggestedStyle"`
 		SourceURL      *string            `json:"sourceUrl"`
 		Recipe         map[string]any     `json:"recipe"`
+		Favorite       *bool              `json:"favorite"`
+		Liked          *bool              `json:"liked"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -1197,15 +1210,21 @@ func (s *Server) inspirationsPatch(w http.ResponseWriter, r *http.Request) (any,
 	if body.Recipe != nil {
 		d.Recipe = body.Recipe
 	}
+	if body.Favorite != nil {
+		d.Favorite = *body.Favorite
+	}
+	if body.Liked != nil {
+		d.Liked = *body.Liked
+	}
 	item, err := s.saveInspiration(id, d)
 	if err != nil {
 		return nil, err
 	}
-	s.Emit("inspirations", map[string]any{"updated": true, "id": item.ID})
-	resp := map[string]any{"ok": true, "item": item}
 	contentChanged := body.Title != nil || body.Prompt != nil || body.PromptZh != nil ||
 		body.Notes != nil || body.Tags != nil || body.Slots != nil ||
-		body.SuggestedStyle != nil || body.SourceURL != nil || body.Recipe != nil
+		body.SuggestedStyle != nil || body.SourceURL != nil || body.Recipe != nil || body.Folder != nil
+	s.Emit("inspirations", map[string]any{"updated": true, "id": item.ID, "socialOnly": !contentChanged})
+	resp := map[string]any{"ok": true, "item": item}
 	if contentChanged && item.PublishedID != "" && s.Site != nil && s.Site.LoggedIn() {
 		syncCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		synced, syncErr := s.syncPublishedInspirationOnline(syncCtx, item)
@@ -2275,6 +2294,21 @@ func (s *Server) siteCollectionsToggle(w http.ResponseWriter, r *http.Request) (
 		return nil, err
 	}
 	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/collections/toggle", body)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
+
+func (s *Server) siteInteractionsLike(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	var body map[string]any
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/interactions/like", body)
 	if err != nil {
 		return nil, err
 	}

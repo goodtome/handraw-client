@@ -88,6 +88,14 @@ func (s *Server) ensureAutoShare() *autoShareManager {
 		if err := s.DB.GetKV(autoShareQueueKey, &saved); err == nil && len(saved) > 0 {
 			dirty := false
 			for i := range saved {
+				if strings.HasPrefix(saved[i].Thumb, "/files/local?path=") {
+					if u, pErr := url.Parse(saved[i].Thumb); pErr == nil {
+						if rawP := strings.TrimSpace(u.Query().Get("path")); rawP != "" {
+							saved[i].Thumb = rawP
+							dirty = true
+						}
+					}
+				}
 				switch saved[i].Status {
 				case "pending":
 					saved[i].Status = "canceled"
@@ -405,15 +413,21 @@ func validateAutoShareItemPrice(kind string, price int) error {
 	return nil
 }
 
+// localThumbURL stores the raw local file path or remote URL so the UI can
+// attach the active session token via localImg()/remoteThumb() across restarts (#220).
 func localThumbURL(path string) string {
 	p := strings.TrimSpace(path)
 	if p == "" {
 		return ""
 	}
-	if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") || strings.HasPrefix(p, "/files/") {
-		return p
+	if strings.HasPrefix(p, "/files/local?path=") {
+		if u, err := url.Parse(p); err == nil {
+			if rawP := strings.TrimSpace(u.Query().Get("path")); rawP != "" {
+				return rawP
+			}
+		}
 	}
-	return "/files/local?path=" + url.QueryEscape(p)
+	return p
 }
 
 func fileExistsNonEmpty(p string) bool {

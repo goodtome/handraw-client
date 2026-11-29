@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, onEvent, openURL, showModal, toast } from "./api.js";
+import { api, clear, closeModal, el, localImg, onEvent, openURL, remoteThumb, showModal, toast } from "./api.js";
 
 export const WORK_PRICE_TIERS = [1, 2, 3, 5, 10, 20];
 export const INSP_PRICE_PRESETS = [1, 2, 3, 5, 10, 20];
@@ -352,11 +352,38 @@ function renderAutoSharePopoverBody(popEl, snap) {
   appendNodes(popEl, head, summaryStrip, listWrap);
 }
 
+function resolveQueueThumbSrc(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  if (s.startsWith("/files/local?path=")) {
+    try {
+      const q = new URL(s, location.origin).searchParams.get("path");
+      if (q) s = q;
+    } catch {}
+  }
+  if (/^https?:\/\//i.test(s)) return remoteThumb(s);
+  return localImg(s);
+}
+
 function renderAutoShareQueueRow(it, clockOffsetMs) {
   const meta = CATEGORY_META[it.kind] || { title: "资源" };
-  const thumbNode = it.thumb
-    ? el("img", { class: "as-row-thumb", src: it.thumb, alt: "", loading: "lazy" })
-    : el("div", { class: "as-row-thumb as-row-thumb-ph", "aria-hidden": "true" }, createPublishIcon("as-svg-ico"));
+  const thumbSrc = resolveQueueThumbSrc(it.thumb);
+  let thumbNode;
+  if (thumbSrc) {
+    const imgEl = el("img", {
+      class: "as-row-thumb",
+      src: thumbSrc,
+      alt: "",
+      loading: "lazy",
+      onError: () => {
+        const ph = el("div", { class: "as-row-thumb as-row-thumb-ph", "aria-hidden": "true" }, createPublishIcon("as-svg-ico"));
+        imgEl.replaceWith(ph);
+      },
+    });
+    thumbNode = imgEl;
+  } else {
+    thumbNode = el("div", { class: "as-row-thumb as-row-thumb-ph", "aria-hidden": "true" }, createPublishIcon("as-svg-ico"));
+  }
 
   let statusLine;
   const actions = [];

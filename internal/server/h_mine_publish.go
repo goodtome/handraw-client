@@ -99,6 +99,22 @@ func (s *Server) publishMineInternal(ctx context.Context, kind, docID string, bo
 	raw, err := s.Site.Send(ctx, "POST", "/api/v1/me/resources/"+doc.RemoteID+"/publish", payload)
 	if err != nil {
 		var ae *site.APIError
+		// If the website reports 404 (stale remoteId or missing cloud copy),
+		// re-push the local definition once and retry publishing (#220).
+		if errors.As(err, &ae) && ae.Status == 404 {
+			doc.Dirty = true
+			doc.RemoteRev = 0
+			_ = s.DB.PutDoc(&doc)
+			if _, syncErr := s.syncResourcesInternal(ctx); syncErr == nil {
+				if refreshed, gErr := s.DB.GetDoc(kind, docID); gErr == nil && refreshed.RemoteID != "" && !refreshed.Dirty {
+					doc = refreshed
+					raw, err = s.Site.Send(ctx, "POST", "/api/v1/me/resources/"+doc.RemoteID+"/publish", payload)
+				}
+			}
+		}
+	}
+	if err != nil {
+		var ae *site.APIError
 		if errors.As(err, &ae) && ae.Status == 403 && ae.Code != "price_above_level_cap" {
 			return nil, &apiError{Status: 403, Code: "scope_required", Msg: "当前登录授权不包含发布权限，请在设置里退出后重新登录手绘风账号"}
 		}

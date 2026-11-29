@@ -224,19 +224,24 @@ function arrayBufferToBase64(buf) {
 // Fetch the target image inside Chrome's network context (inheriting browser
 // proxy extensions & session cookies for ChatGPT/authenticated assets) and pass
 // it as a data URL so the local desktop client never hits 403 or proxy gaps (#193, #221).
-async function fetchImageAsDataUrl(imageUrl) {
+async function fetchImageAsDataUrl(imageUrl, extraHeaders = null) {
   const url = String(imageUrl || "").trim();
   if (!/^https?:\/\//i.test(url)) return "";
-  const needsAuthCookies = /^https:\/\/(?:chatgpt\.com|chat\.openai\.com|[^/]*\.oaiusercontent\.com)\//i.test(url);
+  const isChatGPTOrigin = /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)\//i.test(url);
+  const needsAuthCookies = isChatGPTOrigin || /^https:\/\/[^/]*\.oaiusercontent\.com\//i.test(url);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 12000);
   try {
-    const resp = await fetch(url, {
+    const fetchOpts = {
       method: "GET",
       credentials: needsAuthCookies ? "include" : "omit",
       cache: "force-cache",
       signal: ctrl.signal,
-    });
+    };
+    if (isChatGPTOrigin && extraHeaders && typeof extraHeaders === "object") {
+      fetchOpts.headers = extraHeaders;
+    }
+    const resp = await fetch(url, fetchOpts);
     if (!resp.ok) return "";
     const ct = String(resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     if (ct && !ct.startsWith("image/") && ct !== "application/octet-stream") return "";
@@ -540,6 +545,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (msg?.type === "clip") {
         const res = await deliverClip(msg.payload || {}, msg.showToast ? sender?.tab?.id : null);
         sendResponse(res);
+        return;
+      }
+      if (msg?.type === "fetchImage") {
+        const dataUrl = await fetchImageAsDataUrl(msg.url, msg.headers || null);
+        sendResponse({ ok: Boolean(dataUrl), dataUrl });
         return;
       }
       if (msg?.type === "ping") {

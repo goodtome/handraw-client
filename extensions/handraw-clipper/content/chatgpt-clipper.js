@@ -216,7 +216,7 @@
   function deriveTitle(prompt, fallback) {
     const lines = String(prompt || "")
       .split(/\n+/)
-      .map((l) => l.replace(/^[#>*\-\d.、\s]+/, "").trim())
+      .map((l) => l.replace(/^[#>*\-\s]+/, "").replace(/^\d+[.、)]\s*/, "").trim())
       .filter((l) => l.length >= 2);
     const first = lines[0] || "";
     if (first) {
@@ -834,19 +834,73 @@
     return updated;
   }
 
-  async function resolveApiImageUrl(ip, session) {
-    if (ip.url && /^https?:\/\//i.test(ip.url)) return ip.url;
-    if (ip.isSediment && ip.fileId) {
-      return `${location.origin}/backend-api/estuary/content?id=${encodeURIComponent(ip.fileId)}`;
+  function isUnsignedEstuaryUrl(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!/\/backend-api\/estuary\/content/i.test(s)) return false;
+    try {
+      const u = new URL(s, location.href);
+      return !u.searchParams.get("sig") && !u.searchParams.get("p");
+    } catch {
+      return true;
     }
+  }
+
+  function findLiveDomImageByFileId(fileId) {
+    const fid = String(fileId || "").trim();
+    if (!fid) return null;
+    const imgs = Array.from(document.querySelectorAll("img"));
+    let best = null;
+    let bestScore = -1;
+    for (const img of imgs) {
+      if (img.closest(`#${HOST_ID}`)) continue;
+      const src = String(img.currentSrc || img.getAttribute("src") || "").trim();
+      if (!src) continue;
+      if (extractFileIdFromUrl(src) !== fid && !src.includes(fid)) continue;
+      const blur = isLikelyBlurOrHiddenLayer(img);
+      const nw = Number(img.naturalWidth || 0);
+      const nh = Number(img.naturalHeight || 0);
+      const signed = !isUnsignedEstuaryUrl(src);
+      let score = 0;
+      if (!blur) score += 1000;
+      if (signed) score += 500;
+      if (img.complete && nw > 0 && nh > 0) score += 300;
+      score += Math.min(200, Math.round((nw * nh) / 10000));
+      if (score > bestScore) {
+        bestScore = score;
+        best = { el: img, url: src, width: nw, height: nh };
+      }
+    }
+    return best;
+  }
+
+  async function resolveApiImageUrl(ip, session) {
+    // 1. Prefer an already-rendered live DOM <img> matching this fileId (carries valid signed params & allows instant canvas capture).
+    if (ip.fileId) {
+      const live = findLiveDomImageByFileId(ip.fileId);
+      if (live && live.url && !isUnsignedEstuaryUrl(live.url)) {
+        return live;
+      }
+    }
+    // 2. Use pre-signed URL directly if present.
+    if (ip.url && /^https?:\/\//i.test(ip.url) && !isUnsignedEstuaryUrl(ip.url)) {
+      return { url: ip.url, el: null, width: 0, height: 0 };
+    }
+    // 3. Ask ChatGPT's files download endpoint for a signed download_url (works for both file-service and sediment IDs).
     if (ip.fileId) {
       const dl = await fetchChatGPTJson(`/backend-api/files/${encodeURIComponent(ip.fileId)}/download`, session);
       if (dl && typeof dl.download_url === "string" && /^https?:\/\//i.test(dl.download_url)) {
-        return dl.download_url;
+        return { url: dl.download_url, el: null, width: 0, height: 0 };
       }
-      return `${location.origin}/backend-api/estuary/content?id=${encodeURIComponent(ip.fileId)}`;
+      const live = findLiveDomImageByFileId(ip.fileId);
+      if (live && live.url) return live;
+      return {
+        url: `${location.origin}/backend-api/estuary/content?id=${encodeURIComponent(ip.fileId)}`,
+        el: null,
+        width: 0,
+        height: 0,
+      };
     }
-    return "";
+    return { url: "", el: null, width: 0, height: 0 };
   }
 
   async function synthesizeMissingApiGroups(groups, orderedGroups, session, sourceUrl) {
@@ -867,17 +921,17 @@
 
       const resolvedImages = [];
       for (const ip of missingParts) {
-        const url = await resolveApiImageUrl(ip, session);
-        if (!url) continue;
+        const resolved = await resolveApiImageUrl(ip, session);
+        if (!resolved || !resolved.url) continue;
         existingFileIds.add(ip.fileId);
         resolvedImages.push({
           key: "file:" + ip.fileId,
           fileId: ip.fileId,
-          url,
+          url: resolved.url,
           alt: ip.prompt || "",
-          width: 0,
-          height: 0,
-          el: null,
+          width: resolved.width || 0,
+          height: resolved.height || 0,
+          el: resolved.el || null,
           checked: true,
         });
       }
@@ -1103,42 +1157,172 @@
     }
   }
 
+  async function fetchBlobDirect(url, session) {
+    if (!url || (!/^https?:\/\//i.test(url) && !url.startsWith("blob:"))) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const opts = { method: "GET", signal: ctrl.signal };
+      let sameOrigin = false;
+      try {
+        sameOrigin = new URL(url, location.href).origin === location.origin;
+      } catch {}
+      if (sameOrigin || url.startsWith("blob:")) {
+        opts.credentials = "include";
+        if (sameOrigin && session?.token) {
+          opts.headers = { Authorization: `Bearer ${session.token}` };
+          if (session.accountId) opts.headers["ChatGPT-Account-Id"] = session.accountId;
+        }
+      }
+      const resp = await fetch(url, opts);
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      const mime = String(blob.type || "").toLowerCase();
+      if (blob.size >= 16 && blob.size <= MAX_DATAURL_BYTES && (!mime || mime.startsWith("image/") || mime === "application/octet-stream")) {
+        return blob;
+      }
+    } catch {
+      // Cross-origin without CORS -> caller falls back to canvas / signed download_url
+    } finally {
+      clearTimeout(timer);
+    }
+    return null;
+  }
+
+  async function fetchImageViaServiceWorker(url, session) {
+    if (!url || !/^https?:\/\//i.test(url)) return "";
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return "";
+    try {
+      const headers = {};
+      if (session?.token) headers.Authorization = `Bearer ${session.token}`;
+      if (session?.accountId) headers["ChatGPT-Account-Id"] = session.accountId;
+      const res = await chrome.runtime.sendMessage({
+        type: "fetchImage",
+        url,
+        headers: Object.keys(headers).length ? headers : null,
+      });
+      if (res?.ok && typeof res.dataUrl === "string" && res.dataUrl.startsWith("data:image/")) {
+        return res.dataUrl;
+      }
+    } catch {}
+    return "";
+  }
+
+  // Hydrate broken or unsigned Estuary modal thumbnails using live DOM <img>,
+  // authenticated fetch, /backend-api/files/{id}/download, or service-worker fetch (#221).
+  async function hydrateImagePreview(im, imgEl) {
+    if (!im || im._previewHydrating) return;
+    im._previewHydrating = true;
+    try {
+      const fid = im.fileId || extractFileIdFromUrl(im.url);
+      if (fid) {
+        const live = findLiveDomImageByFileId(fid);
+        if (live) {
+          im.el = live.el;
+          if (live.width > 0 && live.height > 0) {
+            im.width = live.width;
+            im.height = live.height;
+          }
+          if (live.url && live.url !== im.url && !isUnsignedEstuaryUrl(live.url)) {
+            im.url = live.url;
+            if (imgEl && imgEl.isConnected) imgEl.src = live.url;
+            return;
+          }
+          const canvasUrl = tryCanvasCapture(live.el);
+          if (canvasUrl) {
+            im.previewUrl = canvasUrl;
+            im.cachedDataUrl = canvasUrl;
+            if (imgEl && imgEl.isConnected) imgEl.src = canvasUrl;
+            return;
+          }
+        }
+      }
+
+      const session = await getChatGPTSession();
+      let blob = await fetchBlobDirect(im.url, session);
+      let resolvedUrl = im.url;
+      if (!blob && fid) {
+        const dl = await fetchChatGPTJson(`/backend-api/files/${encodeURIComponent(fid)}/download`, session);
+        if (dl && typeof dl.download_url === "string" && /^https?:\/\//i.test(dl.download_url)) {
+          resolvedUrl = dl.download_url;
+          im.url = dl.download_url;
+          if (imgEl && imgEl.isConnected) imgEl.src = dl.download_url;
+          blob = await fetchBlobDirect(dl.download_url, session);
+        }
+      }
+      if (blob) {
+        const objUrl = URL.createObjectURL(blob);
+        im.previewUrl = objUrl;
+        let dataUrl = await blobToDataUrl(blob);
+        if (dataUrl.startsWith("data:application/octet-stream;")) {
+          dataUrl = dataUrl.replace("data:application/octet-stream;", "data:image/png;");
+        }
+        if (dataUrl.startsWith("data:image/")) {
+          im.cachedDataUrl = dataUrl;
+        }
+        if (imgEl && imgEl.isConnected) imgEl.src = objUrl;
+        return;
+      }
+      const swDataUrl = await fetchImageViaServiceWorker(resolvedUrl, session);
+      if (swDataUrl) {
+        im.previewUrl = swDataUrl;
+        im.cachedDataUrl = swDataUrl;
+        if (imgEl && imgEl.isConnected) imgEl.src = swDataUrl;
+      }
+    } catch {
+      // ignore preview hydration failure
+    } finally {
+      im._previewHydrating = false;
+    }
+  }
+
   // Capture lossless image bytes right inside ChatGPT's authenticated session to
   // bypass Estuary 403 and short-lived signed URLs (#221).
   async function captureImageDataUrl(imgInfo) {
+    if (imgInfo?.cachedDataUrl && imgInfo.cachedDataUrl.startsWith("data:image/")) {
+      return imgInfo.cachedDataUrl;
+    }
     const url = String(imgInfo?.url || "").trim();
     if (!url) return "";
     if (url.startsWith("data:image/")) return url;
 
-    if (/^https?:\/\//i.test(url) || url.startsWith("blob:")) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
-      try {
-        const resp = await fetch(url, {
-          method: "GET",
-          credentials: "include",
-          cache: "force-cache",
-          signal: ctrl.signal,
-        });
-        if (resp.ok) {
-          const blob = await resp.blob();
-          const mime = String(blob.type || "").toLowerCase();
-          if (blob.size >= 16 && blob.size <= MAX_DATAURL_BYTES && (!mime || mime.startsWith("image/") || mime === "application/octet-stream")) {
-            let dataUrl = await blobToDataUrl(blob);
-            if (dataUrl.startsWith("data:application/octet-stream;")) {
-              dataUrl = dataUrl.replace("data:application/octet-stream;", "data:image/png;");
-            }
-            if (dataUrl.startsWith("data:image/")) return dataUrl;
-          }
-        }
-      } catch {
-        // Cross-origin without CORS -> fall back to canvas or service-worker host fetch
-      } finally {
-        clearTimeout(timer);
+    const fid = imgInfo?.fileId || extractFileIdFromUrl(url);
+    const live = fid ? findLiveDomImageByFileId(fid) : null;
+    const candidateEl = imgInfo?.el || live?.el || null;
+    let candidateUrl = (live?.url && !isUnsignedEstuaryUrl(live.url)) ? live.url : url;
+
+    const session = await getChatGPTSession();
+    let blob = await fetchBlobDirect(candidateUrl, session);
+    if (!blob && fid) {
+      const dl = await fetchChatGPTJson(`/backend-api/files/${encodeURIComponent(fid)}/download`, session);
+      if (dl && typeof dl.download_url === "string" && /^https?:\/\//i.test(dl.download_url)) {
+        candidateUrl = dl.download_url;
+        blob = await fetchBlobDirect(dl.download_url, session);
+      }
+    }
+    if (blob) {
+      let dataUrl = await blobToDataUrl(blob);
+      if (dataUrl.startsWith("data:application/octet-stream;")) {
+        dataUrl = dataUrl.replace("data:application/octet-stream;", "data:image/png;");
+      }
+      if (dataUrl.startsWith("data:image/")) {
+        if (imgInfo) imgInfo.cachedDataUrl = dataUrl;
+        return dataUrl;
       }
     }
 
-    return tryCanvasCapture(imgInfo?.el);
+    const canvasUrl = tryCanvasCapture(candidateEl);
+    if (canvasUrl) {
+      if (imgInfo) imgInfo.cachedDataUrl = canvasUrl;
+      return canvasUrl;
+    }
+
+    const swDataUrl = await fetchImageViaServiceWorker(candidateUrl, session);
+    if (swDataUrl) {
+      if (imgInfo) imgInfo.cachedDataUrl = swDataUrl;
+      return swDataUrl;
+    }
+    return "";
   }
 
   async function sendClipPayload(payload) {
@@ -2024,9 +2208,18 @@
           tile.className = "img-tile" + (im.checked ? " is-checked" : "");
 
           const imgEl = document.createElement("img");
-          imgEl.src = im.url;
+          imgEl.src = im.previewUrl || im.url;
           imgEl.alt = im.alt || `图片 ${idx + 1}`;
           imgEl.loading = "lazy";
+          imgEl.addEventListener("error", () => {
+            if (im._previewFallbackTried) return;
+            im._previewFallbackTried = true;
+            void hydrateImagePreview(im, imgEl);
+          });
+          if (!im.previewUrl && isUnsignedEstuaryUrl(im.url) && !im._previewFallbackTried) {
+            im._previewFallbackTried = true;
+            void hydrateImagePreview(im, imgEl);
+          }
 
           const chkWrap = document.createElement("span");
           chkWrap.className = "img-check";

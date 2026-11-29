@@ -1945,25 +1945,27 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 {
   "title": "简短画布主题名（6-18字，不要写未命名画布）",
   "nodes": [
-    {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":36,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["封面：主题亮点","1. 核心要点一","2. 核心要点二"],"style1":["FA-001"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
-    {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":500,"y":36},
-    {"id":"copy1","type":"copy","title":"小红书文案","platform":"xiaohongshu","tone":"干货种草","requirement":"","x":500,"y":380},
-    {"id":"post1","type":"post","title":"小红书笔记","platform":"xiaohongshu","x":920,"y":200}
+    {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":36,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["完整的单张画面主题描述（画面主体、氛围与构图细节写在同一条里）"],"style1":["FA-001"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
+    {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":500,"y":36}
   ],
   "edges": [
-    {"id":"e1","from":"params","to":"output"},
-    {"id":"e2","from":"params","to":"copy1"},
-    {"id":"e3","from":"output","to":"post1"},
-    {"id":"e4","from":"copy1","to":"post1"}
+    {"id":"e1","from":"params","to":"output"}
   ]
 }
+重要出图数量规则（必须严格遵守）：
+1. fields.prompt 是「图片清单数组」：数组里每 1 条元素都会生成 1 张独立图片（例如 3 条 = 输出 3 张图）。
+2. 严禁把同一张图的「画面主体 / 画风要求 / 构图留白 / 配色光影」拆分成多条 prompt！同一张图的全部描述必须保留在 1 条完整的 prompt 中。
+3. 单图优先：当用户说「做一张图 / 画1张 / 单张 / 一张海报」或只描述了一张完整画面、没有明确要求「多张 / 系列 / 套图 / 组图 / 多页图文 / 多个版本 / 对比不同画风」时，fields.prompt 必须严格只有 1 条完整提示词，style1/layout/ratio/mode 也各只放 1 项，且 output.repeat = 1（总预计输出 = 1 张）。
+4. 多图/系列场景：仅当用户明确要求多张、套图、组图、多页图文（如小红书 4-6 页）或对比多种画风/比例时，才在 prompt（或对应参数维度）中放多项；且每条 prompt 都必须是独立完整的一张画面主题。
+5. 节点精简：仅当用户提到小红书、发笔记、配图和文案一起出、写标题/正文/标签时，才添加 copy 节点与 post 节点；普通单图/纯出图只需 parameters + output（需要垫图/参考图时再加 reference）。
+
 节点类型支持：
 - parameters(多参数卡，fields 支持 prompt|text|style1|layout|ratio|colors|tones|moods|mode|refs)
 - reference(参考图节点，仅当用户提到参考图/角色一致性/换装/垫图时添加)
 - parameter(单项参数)
 - combine(参数组合)
 - output(批量出图)
-- copy(社媒文案生成节点，platform 支持 xiaohongshu|wechat|douyin|moments；当用户提到小红书、发笔记、配图和文案一起出、写标题/正文/标签时，务必添加 copy 节点并将上游参数同时连向 output 和 copy！)
+- copy(社媒文案生成节点，platform 支持 xiaohongshu|wechat|douyin|moments；需要文案时将上游参数同时连向 output 和 copy)
 - post(笔记汇聚节点，不调用模型；有 copy 节点时添加，把 output 与 copy 都连向 post，组成可预览、导出的图文笔记)`
 	buildWithHarness := func() (map[string]any, error) {
 		ask := fmt.Sprintf(canvasPromptSchema, body.Prompt)
@@ -1977,7 +1979,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		g["source"] = "harness"
 		g["harness"] = route.Harness.ID
-		return g, nil
+		return normalizeCanvasAssistantResponse(body.Prompt, g), nil
 	}
 	buildWithSite := func() (map[string]any, error) {
 		req := map[string]any{"prompt": body.Prompt}
@@ -2000,11 +2002,11 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 					return nil, bad("官方文字服务返回的画布 JSON 无法解析")
 				}
 				g["source"] = "site"
-				return g, nil
+				return normalizeCanvasAssistantResponse(body.Prompt, g), nil
 			}
 			return nil, err
 		}
-		return map[string]any{"raw": raw, "source": "site"}, nil
+		return normalizeCanvasAssistantResponse(body.Prompt, map[string]any{"raw": raw, "source": "site"}), nil
 	}
 	buildWithProvider := func(tp settings.Provider, model string) (map[string]any, error) {
 		ask := fmt.Sprintf(canvasPromptSchema, body.Prompt)
@@ -2017,7 +2019,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 			return nil, bad("自定义文本模型返回的画布 JSON 无法解析")
 		}
 		g["source"] = "provider"
-		return g, nil
+		return normalizeCanvasAssistantResponse(body.Prompt, g), nil
 	}
 	switch route.Mode {
 	case "harness":
@@ -2045,6 +2047,16 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 	lowPrompt := strings.ToLower(body.Prompt)
 	wantsCopy := strings.Contains(body.Prompt, "小红书") || strings.Contains(body.Prompt, "文案") || strings.Contains(body.Prompt, "种草") || strings.Contains(body.Prompt, "笔记") || strings.Contains(lowPrompt, "xhs")
 	if wantsCopy {
+		prompts := []string{
+			"封面：" + body.Prompt + "（视觉冲击主图）",
+			"痛点场景：" + body.Prompt + "常见问题拆解",
+			"核心干货 1：" + body.Prompt + "关键步骤演示",
+			"核心干货 2：" + body.Prompt + "实用技巧对比",
+			"收尾总结：" + body.Prompt + "一图速记清单",
+		}
+		if wantsSingleCanvasImage(body.Prompt) {
+			prompts = []string{strings.TrimSpace(body.Prompt)}
+		}
 		return map[string]any{
 			"source": "local",
 			"title":  extractCleanTitle(body.Prompt, 20),
@@ -2053,13 +2065,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 					"id": "params", "type": "parameters", "mode": "cartesian", "x": 36, "y": 36,
 					"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
 					"fields": map[string]any{
-						"prompt": []string{
-							"封面：" + body.Prompt + "（视觉冲击主图）",
-							"痛点场景：" + body.Prompt + "常见问题拆解",
-							"核心干货 1：" + body.Prompt + "关键步骤演示",
-							"核心干货 2：" + body.Prompt + "实用技巧对比",
-							"收尾总结：" + body.Prompt + "一图速记清单",
-						},
+						"prompt": prompts,
 						"style1": []string{"FA-001"},
 						"layout": []string{"SC-008"},
 						"ratio":  []string{"3:4"},
@@ -2075,6 +2081,29 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 				map[string]any{"id": "e2", "from": "params", "to": "copy1"},
 				map[string]any{"id": "e3", "from": "output", "to": "post1"},
 				map[string]any{"id": "e4", "from": "copy1", "to": "post1"},
+			},
+		}, nil
+	}
+	if !hasMultiCanvasImageIntent(body.Prompt) {
+		return map[string]any{
+			"source": "local",
+			"title":  extractCleanTitle(body.Prompt, 20),
+			"nodes": []any{
+				map[string]any{
+					"id": "params", "type": "parameters", "mode": "cartesian", "x": 36, "y": 36,
+					"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
+					"fields": map[string]any{
+						"prompt": []string{strings.TrimSpace(body.Prompt)},
+						"style1": []string{"FA-001"},
+						"layout": []string{"SC-008"},
+						"ratio":  []string{"3:4"},
+						"mode":   []string{"graphic-text"},
+					},
+				},
+				map[string]any{"id": "output", "type": "output", "mode": "cartesian", "repeat": 1, "resolution": "1k", "x": 500, "y": 36},
+			},
+			"edges": []any{
+				map[string]any{"id": "e1", "from": "params", "to": "output"},
 			},
 		}, nil
 	}

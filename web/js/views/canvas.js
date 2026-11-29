@@ -2833,7 +2833,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       }, state.assistantBusy ? "⏳ AI 正在搭建节点…" : "✨ AI 自动搭建画布");
 
       drawerBody.append(
-        el("p", { class: "pc-ai-drawer-intro" }, "说说你要做的系列图或小红书图文，AI 会自动帮你拆解主题、配好画风与文案节点；你也可以直接操作左侧画布手动连线。"),
+        el("p", { class: "pc-ai-drawer-intro" }, "说说你要做的单图海报、系列套图或小红书图文，AI 会自动帮你搭建节点、匹配画风与文案；你也可以直接操作左侧画布手动连线。"),
         el("span", { class: "studio-row-label" }, "常用场景一键填入"),
         chipsBox,
         el("span", { class: "studio-row-label" }, "你的需求描述"),

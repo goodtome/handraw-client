@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "手绘风灵感捕手",
-  "version": "1.0.5",
-  "description": "一键将 X (Twitter) 与任意网页中的图片和提示词收进手绘风客户端灵感库，支持 AI 自动整理与云端暂存。",
+  "version": "1.0.6",
+  "description": "一键将 X (Twitter)、ChatGPT（支持批量解析提示词与图片组勾选录入）与任意网页中的图片和提示词收进手绘风客户端灵感库。",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
@@ -29,7 +29,10 @@
     "https://handraw-style.com/*",
     "https://x.com/*",
     "https://twitter.com/*",
-    "https://pbs.twimg.com/*"
+    "https://pbs.twimg.com/*",
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://*.oaiusercontent.com/*"
   ],
   "background": {
     "service_worker": "background/service-worker.js",
@@ -46,6 +49,19 @@
       ],
       "css": [
         "content/x-clipper.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": [
+        "content/chatgpt-clipper.js"
+      ],
+      "css": [
+        "content/chatgpt-clipper.css"
       ],
       "run_at": "document_idle"
     }

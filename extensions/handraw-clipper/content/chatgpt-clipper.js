@@ -1,0 +1,1666 @@
+(() => {
+  if (window.__HANDRAW_CHATGPT_CLIPPER_INIT__) return;
+  window.__HANDRAW_CHATGPT_CLIPPER_INIT__ = true;
+
+  const TURN_MARK = "data-handraw-cgpt-bound";
+  const HOST_ID = "handraw-cgpt-root";
+  const MAX_DATAURL_BYTES = 10 * 1024 * 1024;
+
+  const GENERIC_ALT_RE = /^(generated\s*(image|by\s*dall[·.\-\s]?e)?|dall[·.\-\s]?e\s*image|uploaded\s*image|image|picture|photo|已生成的?图像|已创建图像|生成的?图片|图片|图像|上传的图片)$/i;
+  const AVATAR_ALT_RE = /^(user|chatgpt|assistant|avatar|profile|icon|logo|用户|头像)$/i;
+  const SHORT_FOLLOWUP_RE = /^(画出来|画吧|开始画|生成|生成吧|出图|再来一张|再画一张|换一张|重画|重新生成|继续|好的|可以|行|按这个画|就按这个|生成图\d*|画图\d*|ok|okay|yes|go|go ahead|draw it|generate|generate it|create it|try again|regenerate|more|next|continue)[!！。.,，?？\s]*$/i;
+  const CHATTER_ONLY_RE = /^(好的|没问题|当然|已经为你生成|已为你生成|这是为你生成的|图像已生成|图片已生成|here('?s| is)|i('ve| have) created|sure|done|created the image)[，,。.!！:\s\w\u4e00-\u9fa5]{0,40}$/i;
+  const PROMPT_HINT_RE = /(prompt|提示词|咒语|画风|构图|画面|色调|配色|光影|材质|风格|插画|信息图|海报|镜头|景深|手绘|watercolor|illustration|sketchnote|infographic|cinematic|lighting|composition|aspect ratio|--ar\b)/i;
+
+  function canonicalImageKey(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!s) return "";
+    if (s.startsWith("data:image/")) {
+      return "data:" + s.slice(0, 48) + ":" + s.length;
+    }
+    try {
+      const u = new URL(s, location.href);
+      // ChatGPT Estuary URLs identify the underlying file by `id=file_...`
+      if (u.pathname.includes("/estuary/content")) {
+        const fid = u.searchParams.get("id") || u.searchParams.get("file_id") || "";
+        if (fid) return "estuary:" + fid;
+      }
+      if (u.pathname.includes("/files/") || u.hostname.includes("oaiusercontent.com")) {
+        // Strip volatile SAS signature params so refreshed/duplicate URLs dedup cleanly
+        return u.origin + u.pathname;
+      }
+      return u.origin + u.pathname + (u.searchParams.get("id") ? "?id=" + u.searchParams.get("id") : "");
+    } catch {
+      return s;
+    }
+  }
+
+  function isLikelyBlurOrHiddenLayer(img) {
+    const cls = String(img.className || "");
+    if (/\bblur(-\w+)?\b/i.test(cls)) return true;
+    if (img.getAttribute("aria-hidden") === "true") return true;
+    try {
+      const cs = window.getComputedStyle(img);
+      if (cs.display === "none" || cs.visibility === "hidden") return true;
+      if (parseFloat(cs.opacity || "1") < 0.2) return true;
+      if (cs.filter && /blur\(/i.test(cs.filter)) return true;
+    } catch {}
+    return false;
+  }
+
+  function isGeneratedImageEl(img) {
+    if (!img || img.tagName !== "IMG") return false;
+    const src = String(img.currentSrc || img.getAttribute("src") || "").trim();
+    if (!src || src.startsWith("data:image/svg")) return false;
+    if (/googleusercontent\.com|gravatar\.com|auth0\.com|avatars\.githubusercontent|\/avatar/i.test(src)) return false;
+
+    const alt = String(img.getAttribute("alt") || "").trim();
+    if (AVATAR_ALT_RE.test(alt)) return false;
+    if (img.closest('[data-testid*="profile"], [data-testid*="avatar"], header, nav')) return false;
+
+    const isKnownCgptAsset = /\/backend-api\/estuary\/content|oaiusercontent\.com|videos\.openai\.com|dalleprodsec\.blob\.core\.windows\.net/i.test(src) || src.startsWith("blob:") || src.startsWith("data:image/");
+    const nw = Number(img.naturalWidth || 0);
+    const nh = Number(img.naturalHeight || 0);
+    const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+
+    if (nw > 0 && nh > 0) {
+      if (nw < 160 || nh < 160) return false;
+    } else if (!isKnownCgptAsset) {
+      if (rect.width > 0 && rect.height > 0 && (rect.width < 120 || rect.height < 120)) return false;
+    }
+    return isKnownCgptAsset || (nw >= 240 && nh >= 240) || (rect.width >= 180 && rect.height >= 180);
+  }
+
+  function extractDeduplicatedImages(container) {
+    const imgs = Array.from(container.querySelectorAll("img"));
+    const byKey = new Map();
+    let order = 0;
+
+    for (const img of imgs) {
+      if (!isGeneratedImageEl(img)) continue;
+      const src = String(img.currentSrc || img.getAttribute("src") || "").trim();
+      const key = canonicalImageKey(src);
+      if (!key) continue;
+
+      const blur = isLikelyBlurOrHiddenLayer(img);
+      const nw = Number(img.naturalWidth || 0);
+      const nh = Number(img.naturalHeight || 0);
+      const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+      const alt = String(img.getAttribute("alt") || "").trim();
+      const score = (blur ? 0 : 1000) + (nw * nh) / 1000 + (rect.width * rect.height) / 100 + (alt && !GENERIC_ALT_RE.test(alt) ? 50 : 0);
+
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, {
+          key,
+          url: src,
+          alt,
+          width: nw || Math.round(rect.width || 0),
+          height: nh || Math.round(rect.height || 0),
+          el: img,
+          score,
+          order: order++,
+          checked: true,
+        });
+      } else {
+        // Keep the crisp / higher-res DOM element while preserving non-generic alt text
+        const bestAlt = (!GENERIC_ALT_RE.test(alt) && alt.length > (prev.alt || "").length) ? alt : prev.alt;
+        if (score > prev.score) {
+          byKey.set(key, {
+            ...prev,
+            url: src,
+            alt: bestAlt,
+            width: nw || Math.round(rect.width || 0) || prev.width,
+            height: nh || Math.round(rect.height || 0) || prev.height,
+            el: img,
+            score,
+          });
+        } else if (bestAlt !== prev.alt) {
+          prev.alt = bestAlt;
+        }
+      }
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => a.order - b.order);
+  }
+
+  function cleanText(raw) {
+    return String(raw || "")
+      .replace(/^\s*(你说：|You said:|ChatGPT 说：|ChatGPT said:)\s*/i, "")
+      .replace(/\b(Copy code|复制代码|已复制|Copied!?)\b/gi, "")
+      .replace(/\r\n/g, "\n")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function readElementCleanText(el) {
+    if (!el) return "";
+    const clone = el.cloneNode(true);
+    // Strip UI chrome (buttons, sr-only labels, our own injected buttons, code block toolbars)
+    clone.querySelectorAll('button, [role="button"], .sr-only, [data-handraw-cgpt-ui], svg, style, script').forEach((n) => n.remove());
+    return cleanText(clone.innerText || clone.textContent || "");
+  }
+
+  function extractCodeBlocks(container) {
+    const blocks = [];
+    const seen = new Set();
+    const pres = Array.from(container.querySelectorAll("pre"));
+    for (const pre of pres) {
+      const codeEl = pre.querySelector("code") || pre;
+      const txt = cleanText(codeEl.innerText || codeEl.textContent || "");
+      if (txt.length < 24) continue;
+      if (seen.has(txt)) continue;
+      seen.add(txt);
+      // Capture nearest preceding heading/paragraph as optional block title hint
+      let heading = "";
+      let prev = pre.previousElementSibling;
+      for (let step = 0; step < 2 && prev; step++) {
+        const t = cleanText(prev.innerText || prev.textContent || "");
+        if (t && t.length <= 60 && !prev.querySelector("pre")) {
+          heading = t.replace(/[:：]\s*$/, "");
+          break;
+        }
+        prev = prev.previousElementSibling;
+      }
+      blocks.push({ text: txt, heading });
+    }
+    return blocks;
+  }
+
+  function isGenericAlt(alt) {
+    const s = String(alt || "").trim();
+    if (!s || s.length < 18) return true;
+    return GENERIC_ALT_RE.test(s);
+  }
+
+  function isShortFollowup(text) {
+    const s = cleanText(text);
+    if (!s) return true;
+    if (s.length <= 24 && SHORT_FOLLOWUP_RE.test(s)) return true;
+    return s.length < 8;
+  }
+
+  function deriveTitle(prompt, fallback) {
+    const lines = String(prompt || "")
+      .split(/\n+/)
+      .map((l) => l.replace(/^[#>*\-\d.、\s]+/, "").trim())
+      .filter((l) => l.length >= 2);
+    const first = lines[0] || "";
+    if (first) {
+      return first.length > 34 ? first.slice(0, 34) + "…" : first;
+    }
+    return fallback || "ChatGPT 灵感";
+  }
+
+  function buildMergedPrompt(userPrompt, assistantPrompt) {
+    const u = cleanText(userPrompt);
+    const a = cleanText(assistantPrompt);
+    if (u && a && u !== a && !a.includes(u) && !u.includes(a)) {
+      return `[用户要求]\n${u}\n\n[助手提示词]\n${a}`;
+    }
+    return a || u;
+  }
+
+  function pickAssistantPromptCandidate(turnEl, images) {
+    const codeBlocks = extractCodeBlocks(turnEl);
+    if (codeBlocks.length === 1) {
+      return codeBlocks[0].text;
+    }
+    if (codeBlocks.length > 1) {
+      return codeBlocks.map((b, idx) => (b.heading ? `${b.heading}\n${b.text}` : `[提示词 ${idx + 1}]\n${b.text}`)).join("\n\n");
+    }
+    const richAlts = images
+      .map((im) => String(im.alt || "").trim())
+      .filter((a) => !isGenericAlt(a));
+    if (richAlts.length) {
+      return Array.from(new Set(richAlts)).join("\n\n");
+    }
+    const prose = readElementCleanText(turnEl);
+    if (prose.length >= 24 && !CHATTER_ONLY_RE.test(prose)) {
+      return prose;
+    }
+    return "";
+  }
+
+  function getTurnNodes(root) {
+    const articles = Array.from(root.querySelectorAll('article[data-testid^="conversation-turn-"]'));
+    if (articles.length) {
+      return articles.map((art) => {
+        const roleEl = art.querySelector("[data-message-author-role]");
+        const role = roleEl
+          ? roleEl.getAttribute("data-message-author-role")
+          : (art.getAttribute("data-turn") || "");
+        return {
+          el: art,
+          contentEl: roleEl || art,
+          role: String(role || "").toLowerCase(),
+        };
+      });
+    }
+    const roleNodes = Array.from(root.querySelectorAll("[data-message-author-role]"));
+    return roleNodes.map((node) => ({
+      el: node,
+      contentEl: node,
+      role: String(node.getAttribute("data-message-author-role") || "").toLowerCase(),
+    }));
+  }
+
+  function scanLibraryGrid(root) {
+    const scope = root.querySelector("main") || root.body || root;
+    const images = extractDeduplicatedImages(scope);
+    if (!images.length) return [];
+
+    // Group images that share an enclosing card/link, or emit 1 group per image
+    const groups = [];
+    const pageTitle = cleanText((document.title || "").replace(/\s*[-|–]\s*ChatGPT$/i, "")) || "ChatGPT 图片库";
+    images.forEach((im, idx) => {
+      const card = im.el.closest("a[href], figure, [role='listitem'], [data-testid]");
+      const linkHref = card && card.tagName === "A" ? card.href : (card?.querySelector?.("a[href]")?.href || "");
+      const richAlt = !isGenericAlt(im.alt) ? im.alt : "";
+      const captionEl = card?.querySelector?.("figcaption, p");
+      const caption = captionEl ? readElementCleanText(captionEl) : "";
+      const prompt = richAlt || caption || "";
+      groups.push({
+        id: `cgpt-lib-${idx + 1}`,
+        kind: "image_group",
+        turnIndex: idx + 1,
+        turnEl: card || im.el,
+        title: deriveTitle(prompt, `${pageTitle} #${idx + 1}`),
+        userPrompt: "",
+        assistantPrompt: prompt,
+        promptMode: "assistant",
+        prompt,
+        images: [{ ...im, checked: true }],
+        sourceUrl: linkHref || location.href,
+        checked: true,
+        status: "idle",
+        statusText: "",
+      });
+    });
+    return groups;
+  }
+
+  function scanChatGPTPage(root = document) {
+    const turns = getTurnNodes(root);
+    if (!turns.length) {
+      return scanLibraryGrid(root);
+    }
+
+    const groups = [];
+    let lastUserPrompt = "";
+    let lastDetailedPrompt = "";
+    let groupSeq = 0;
+
+    for (let i = 0; i < turns.length; i++) {
+      const t = turns[i];
+      if (t.role === "user") {
+        const txt = readElementCleanText(t.contentEl);
+        if (txt) {
+          lastUserPrompt = txt;
+          if (!isShortFollowup(txt) && txt.length >= 16) {
+            lastDetailedPrompt = txt;
+          }
+        }
+        continue;
+      }
+
+      if (t.role === "assistant" || !t.role) {
+        const images = extractDeduplicatedImages(t.contentEl);
+        if (images.length > 0) {
+          groupSeq++;
+          let userPrompt = lastUserPrompt;
+          if (isShortFollowup(userPrompt) && lastDetailedPrompt) {
+            userPrompt = lastDetailedPrompt;
+          }
+          const assistantPrompt = pickAssistantPromptCandidate(t.contentEl, images);
+
+          let promptMode = "user";
+          let prompt = userPrompt;
+          if (!userPrompt && assistantPrompt) {
+            promptMode = "assistant";
+            prompt = assistantPrompt;
+          } else if (userPrompt && assistantPrompt && userPrompt.length < 28 && assistantPrompt.length > userPrompt.length * 1.6) {
+            promptMode = "assistant";
+            prompt = assistantPrompt;
+          }
+
+          groups.push({
+            id: `cgpt-g-${groupSeq}`,
+            kind: "image_group",
+            turnIndex: i + 1,
+            turnEl: t.el,
+            title: deriveTitle(prompt, `ChatGPT 灵感组 #${groupSeq}`),
+            userPrompt,
+            assistantPrompt,
+            promptMode,
+            prompt,
+            images,
+            sourceUrl: location.href,
+            checked: true,
+            status: "idle",
+            statusText: "",
+          });
+
+          if (assistantPrompt.length >= 24) {
+            lastDetailedPrompt = assistantPrompt;
+          }
+          continue;
+        }
+
+        // No generated images in this assistant turn -> detect reusable prompt blocks
+        const codeBlocks = extractCodeBlocks(t.contentEl);
+        if (codeBlocks.length > 0) {
+          for (const blk of codeBlocks) {
+            groupSeq++;
+            const fallbackTitle = blk.heading || deriveTitle(blk.text, `提示词模板 #${groupSeq}`);
+            groups.push({
+              id: `cgpt-p-${groupSeq}`,
+              kind: "prompt_only",
+              turnIndex: i + 1,
+              turnEl: t.el,
+              title: blk.heading ? blk.heading.slice(0, 34) : fallbackTitle,
+              userPrompt: lastUserPrompt,
+              assistantPrompt: blk.text,
+              promptMode: "assistant",
+              prompt: blk.text,
+              images: [],
+              sourceUrl: location.href,
+              checked: false,
+              status: "idle",
+              statusText: "",
+            });
+          }
+          if (codeBlocks[codeBlocks.length - 1].text.length >= 24) {
+            lastDetailedPrompt = codeBlocks[codeBlocks.length - 1].text;
+          }
+        } else {
+          const prose = readElementCleanText(t.contentEl);
+          if (prose.length >= 48 && PROMPT_HINT_RE.test(prose)) {
+            groupSeq++;
+            groups.push({
+              id: `cgpt-p-${groupSeq}`,
+              kind: "prompt_only",
+              turnIndex: i + 1,
+              turnEl: t.el,
+              title: deriveTitle(prose, `提示词灵感 #${groupSeq}`),
+              userPrompt: lastUserPrompt,
+              assistantPrompt: prose,
+              promptMode: "assistant",
+              prompt: prose,
+              images: [],
+              sourceUrl: location.href,
+              checked: false,
+              status: "idle",
+              statusText: "",
+            });
+            lastDetailedPrompt = prose;
+          }
+        }
+      }
+    }
+
+    // If the conversation contains ONLY text prompts (zero images), check them by default
+    const hasImageGroups = groups.some((g) => g.kind === "image_group");
+    if (!hasImageGroups) {
+      groups.forEach((g) => {
+        g.checked = true;
+      });
+    }
+    return groups;
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("read blob failed"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function tryCanvasCapture(imgEl) {
+    if (!imgEl || !imgEl.complete || !imgEl.naturalWidth || !imgEl.naturalHeight) return "";
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = imgEl.naturalWidth;
+      canvas.height = imgEl.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return "";
+      ctx.drawImage(imgEl, 0, 0);
+      const png = canvas.toDataURL("image/png");
+      if (png.length <= MAX_DATAURL_BYTES * 1.37) return png;
+      return canvas.toDataURL("image/jpeg", 0.92);
+    } catch {
+      return "";
+    }
+  }
+
+  // Capture lossless image bytes right inside ChatGPT's authenticated session to
+  // bypass Estuary 403 and short-lived signed URLs (#221).
+  async function captureImageDataUrl(imgInfo) {
+    const url = String(imgInfo?.url || "").trim();
+    if (!url) return "";
+    if (url.startsWith("data:image/")) return url;
+
+    if (/^https?:\/\//i.test(url) || url.startsWith("blob:")) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      try {
+        const resp = await fetch(url, {
+          method: "GET",
+          credentials: "include",
+          cache: "force-cache",
+          signal: ctrl.signal,
+        });
+        if (resp.ok) {
+          const blob = await resp.blob();
+          const mime = String(blob.type || "").toLowerCase();
+          if (blob.size >= 16 && blob.size <= MAX_DATAURL_BYTES && (!mime || mime.startsWith("image/") || mime === "application/octet-stream")) {
+            let dataUrl = await blobToDataUrl(blob);
+            if (dataUrl.startsWith("data:application/octet-stream;")) {
+              dataUrl = dataUrl.replace("data:application/octet-stream;", "data:image/png;");
+            }
+            if (dataUrl.startsWith("data:image/")) return dataUrl;
+          }
+        }
+      } catch {
+        // Cross-origin without CORS -> fall back to canvas or service-worker host fetch
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    return tryCanvasCapture(imgInfo?.el);
+  }
+
+  async function sendClipPayload(payload) {
+    if (typeof window.__HANDRAW_CGPT_MOCK_SEND__ === "function") {
+      return await window.__HANDRAW_CGPT_MOCK_SEND__(payload);
+    }
+    return await chrome.runtime.sendMessage({
+      type: "clip",
+      payload,
+      showToast: false,
+    });
+  }
+
+  function parseTagInput(raw) {
+    return Array.from(new Set(
+      String(raw || "")
+        .split(/[,，\s]+/)
+        .map((s) => s.replace(/^#+/, "").trim())
+        .filter(Boolean)
+    )).slice(0, 12);
+  }
+
+  // ---------- Shadow DOM UI (FAB + Batch Selection Modal) ----------
+
+  const SHADOW_CSS = `
+    :host {
+      all: initial;
+      font-family: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      color: #1E1B18;
+    }
+    * { box-sizing: border-box; }
+
+    .fab {
+      position: fixed;
+      right: 22px;
+      bottom: 84px;
+      z-index: 2147483640;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(183, 66, 39, 0.36);
+      background: #FFFDF9;
+      color: #1E1B18;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(30, 27, 24, 0.16);
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+    }
+    .fab:hover {
+      border-color: #B74227;
+      background: #F6F3EC;
+      transform: translateY(-1px);
+    }
+    .fab-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(183, 66, 39, 0.12);
+      color: #B74227;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+
+    .toast {
+      position: fixed;
+      right: 22px;
+      bottom: 24px;
+      z-index: 2147483647;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: #1E1B18;
+      color: #FFFDF9;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.28);
+      border: 1px solid rgba(255,253,249,0.14);
+      max-width: 380px;
+    }
+    .toast.is-err { background: #B8332A; }
+
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483645;
+      background: rgba(30, 27, 24, 0.48);
+      backdrop-filter: blur(2px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .backdrop[hidden] { display: none; }
+
+    .modal {
+      width: min(880px, 96vw);
+      max-height: 90vh;
+      background: #F6F3EC;
+      color: #1E1B18;
+      border: 1px solid rgba(30, 27, 24, 0.14);
+      border-radius: 14px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .head {
+      padding: 14px 18px;
+      background: #FFFDF9;
+      border-bottom: 1px solid rgba(30, 27, 24, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .head-title {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .head-title h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      color: #1E1B18;
+    }
+    .head-sub {
+      font-size: 12px;
+      color: #766D62;
+    }
+    .head-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .toolbar {
+      padding: 10px 18px;
+      background: #FAF7F1;
+      border-bottom: 1px solid rgba(30, 27, 24, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .toolbar-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill-btn {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(30, 27, 24, 0.14);
+      background: #FFFDF9;
+      color: #5C544B;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .pill-btn:hover { border-color: #B74227; color: #B74227; }
+    .pill-btn.is-active {
+      background: #B74227;
+      border-color: #B74227;
+      color: #FFFDF9;
+    }
+
+    .meta-inputs {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: #5C544B;
+    }
+    .meta-inputs label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .meta-inputs input[type="text"] {
+      padding: 4px 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(30, 27, 24, 0.16);
+      background: #FFFDF9;
+      color: #1E1B18;
+      font-family: inherit;
+      font-size: 12px;
+      width: 150px;
+    }
+    .meta-inputs input[type="text"]:focus,
+    .group-title-in:focus,
+    .group-prompt-ta:focus {
+      outline: 2px solid rgba(183, 66, 39, 0.24);
+      border-color: #B74227;
+    }
+
+    .list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .empty {
+      padding: 42px 20px;
+      text-align: center;
+      color: #766D62;
+      background: #FFFDF9;
+      border: 1px dashed rgba(30, 27, 24, 0.18);
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.6;
+    }
+
+    .card {
+      background: #FFFDF9;
+      border: 1px solid rgba(30, 27, 24, 0.12);
+      border-radius: 11px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color 0.15s ease;
+    }
+    .card.is-checked {
+      border-color: rgba(183, 66, 39, 0.45);
+      box-shadow: 0 2px 10px rgba(183, 66, 39, 0.06);
+    }
+    .card.is-focus {
+      outline: 2px solid #B74227;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+    .card-head input[type="checkbox"],
+    .img-check input[type="checkbox"],
+    .meta-inputs input[type="checkbox"] {
+      accent-color: #B74227;
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+    }
+    .kind-badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #EFEAE0;
+      color: #5C544B;
+      white-space: nowrap;
+    }
+    .kind-badge.is-img {
+      background: rgba(183, 66, 39, 0.12);
+      color: #B74227;
+    }
+    .group-title-in {
+      flex: 1;
+      min-width: 180px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(30, 27, 24, 0.14);
+      background: #FAF7F1;
+      color: #1E1B18;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .status-pill {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .status-pill.is-busy { background: rgba(154, 100, 18, 0.14); color: #9A6412; }
+    .status-pill.is-ok { background: rgba(40, 110, 73, 0.14); color: #286E49; }
+    .status-pill.is-err { background: rgba(184, 51, 42, 0.14); color: #B8332A; }
+
+    .img-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+      gap: 8px;
+    }
+    .img-tile {
+      position: relative;
+      border-radius: 9px;
+      overflow: hidden;
+      border: 2px solid transparent;
+      background: #EFEAE0;
+      aspect-ratio: 1 / 1;
+      cursor: pointer;
+    }
+    .img-tile.is-checked {
+      border-color: #B74227;
+    }
+    .img-tile img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .img-check {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      background: rgba(255, 253, 249, 0.92);
+      border-radius: 6px;
+      padding: 2px 4px;
+      display: inline-flex;
+      align-items: center;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+    }
+    .img-dim {
+      position: absolute;
+      right: 6px;
+      bottom: 6px;
+      background: rgba(30, 27, 24, 0.72);
+      color: #FFFDF9;
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    .prompt-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: #766D62;
+    }
+    .mode-switch {
+      display: inline-flex;
+      gap: 4px;
+    }
+    .mode-btn {
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(30, 27, 24, 0.14);
+      background: #FAF7F1;
+      color: #5C544B;
+      font-family: inherit;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .mode-btn.is-active {
+      background: rgba(183, 66, 39, 0.12);
+      border-color: #B74227;
+      color: #B74227;
+      font-weight: 700;
+    }
+
+    .group-prompt-ta {
+      width: 100%;
+      min-height: 68px;
+      max-height: 180px;
+      resize: vertical;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(30, 27, 24, 0.14);
+      background: #FAF7F1;
+      color: #1E1B18;
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+
+    .foot {
+      padding: 12px 18px;
+      background: #FFFDF9;
+      border-top: 1px solid rgba(30, 27, 24, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .foot-info {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+      min-width: 200px;
+    }
+    .foot-summary {
+      font-size: 12.5px;
+      color: #5C544B;
+    }
+    .progress-track {
+      height: 6px;
+      border-radius: 999px;
+      background: #EFEAE0;
+      overflow: hidden;
+      width: 100%;
+      max-width: 320px;
+    }
+    .progress-track[hidden] { display: none; }
+    .progress-bar {
+      height: 100%;
+      background: #B74227;
+      width: 0%;
+      transition: width 0.2s ease;
+    }
+
+    .btn {
+      padding: 7px 13px;
+      border-radius: 8px;
+      border: 1px solid rgba(30, 27, 24, 0.16);
+      background: #FFFDF9;
+      color: #1E1B18;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover:not(:disabled) { border-color: #B74227; color: #B74227; }
+    .btn-primary {
+      background: #B74227;
+      border-color: #B74227;
+      color: #FFFDF9;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: #99331B;
+      border-color: #99331B;
+      color: #FFFDF9;
+    }
+    .btn:disabled { opacity: 0.55; cursor: default; }
+    .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .fab, .card, .progress-bar { transition: none; }
+    }
+  `;
+
+  const state = {
+    groups: [],
+    filter: "all", // all | image_group | prompt_only
+    importing: false,
+    commonTags: "ChatGPT",
+    folder: "",
+    autoOrganize: true,
+    focusGroupId: null,
+  };
+
+  let shadowRoot = null;
+  let fabBtn = null;
+  let fabBadge = null;
+  let backdropEl = null;
+  let listEl = null;
+  let subEl = null;
+  let summaryEl = null;
+  let progressTrackEl = null;
+  let progressBarEl = null;
+  let importBtn = null;
+  let retryBtn = null;
+  let filterButtons = {};
+
+  function ensureShadowUI() {
+    if (shadowRoot) return shadowRoot;
+    let host = document.getElementById(HOST_ID);
+    if (!host) {
+      host = document.createElement("div");
+      host.id = HOST_ID;
+      host.setAttribute("data-handraw-cgpt-ui", "1");
+      document.body.appendChild(host);
+    }
+    shadowRoot = host.shadowRoot || host.attachShadow({ mode: "open" });
+    shadowRoot.innerHTML = "";
+
+    const style = document.createElement("style");
+    style.textContent = SHADOW_CSS;
+    shadowRoot.appendChild(style);
+
+    fabBtn = document.createElement("button");
+    fabBtn.type = "button";
+    fabBtn.className = "fab";
+    fabBtn.title = "解析当前 ChatGPT 页面的提示词与图片组，勾选后批量录入灵感库";
+    const fabLabel = document.createElement("span");
+    fabLabel.textContent = "📌 批量抓取灵感";
+    fabBadge = document.createElement("span");
+    fabBadge.className = "fab-badge";
+    fabBadge.textContent = "扫描";
+    fabBtn.append(fabLabel, fabBadge);
+    fabBtn.addEventListener("click", () => openBatchPicker());
+    shadowRoot.appendChild(fabBtn);
+
+    backdropEl = document.createElement("div");
+    backdropEl.className = "backdrop";
+    backdropEl.hidden = true;
+    backdropEl.addEventListener("click", (ev) => {
+      if (ev.target === backdropEl && !state.importing) closeBatchPicker();
+    });
+
+    const modal = document.createElement("div");
+    modal.className = "modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", "ChatGPT 批量抓取灵感");
+
+    // Header
+    const head = document.createElement("div");
+    head.className = "head";
+    const headTitle = document.createElement("div");
+    headTitle.className = "head-title";
+    const h2 = document.createElement("h2");
+    h2.textContent = "📌 手绘风 · ChatGPT 批量灵感抓取";
+    subEl = document.createElement("div");
+    subEl.className = "head-sub";
+    headTitle.append(h2, subEl);
+
+    const headActions = document.createElement("div");
+    headActions.className = "head-actions";
+    const rescanBtn = document.createElement("button");
+    rescanBtn.type = "button";
+    rescanBtn.className = "btn btn-sm";
+    rescanBtn.textContent = "↻ 重新扫描页面";
+    rescanBtn.addEventListener("click", () => {
+      if (state.importing) return;
+      rescanAndRender();
+      showToast("已重新扫描当前页面");
+    });
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn btn-sm";
+    closeBtn.textContent = "✕ 关闭";
+    closeBtn.addEventListener("click", () => {
+      if (!state.importing) closeBatchPicker();
+    });
+    headActions.append(rescanBtn, closeBtn);
+    head.append(headTitle, headActions);
+
+    // Toolbar
+    const toolbar = document.createElement("div");
+    toolbar.className = "toolbar";
+
+    const row1 = document.createElement("div");
+    row1.className = "toolbar-row";
+    const filterPills = document.createElement("div");
+    filterPills.className = "pills";
+    [
+      { id: "all", label: "全部" },
+      { id: "image_group", label: "含图片组" },
+      { id: "prompt_only", label: "纯提示词" },
+    ].forEach((f) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "pill-btn" + (state.filter === f.id ? " is-active" : "");
+      b.textContent = f.label;
+      b.dataset.filter = f.id;
+      b.addEventListener("click", () => {
+        state.filter = f.id;
+        updateFilterButtons();
+        renderGroupList();
+      });
+      filterButtons[f.id] = b;
+      filterPills.appendChild(b);
+    });
+
+    const quickSelect = document.createElement("div");
+    quickSelect.className = "pills";
+    const mkSelBtn = (text, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn btn-sm";
+      b.textContent = text;
+      b.addEventListener("click", () => {
+        if (state.importing) return;
+        fn();
+        renderGroupList();
+        updateFooterSummary();
+      });
+      return b;
+    };
+    quickSelect.append(
+      mkSelBtn("全选当前", () => {
+        visibleGroups().forEach((g) => {
+          g.checked = true;
+          g.images.forEach((im) => { im.checked = true; });
+        });
+      }),
+      mkSelBtn("仅选含图", () => {
+        state.groups.forEach((g) => {
+          const isImg = g.kind === "image_group";
+          g.checked = isImg;
+          g.images.forEach((im) => { im.checked = isImg; });
+        });
+      }),
+      mkSelBtn("清空勾选", () => {
+        state.groups.forEach((g) => {
+          g.checked = false;
+          g.images.forEach((im) => { im.checked = false; });
+        });
+      })
+    );
+    row1.append(filterPills, quickSelect);
+
+    const row2 = document.createElement("div");
+    row2.className = "meta-inputs";
+    const tagsLabel = document.createElement("label");
+    tagsLabel.textContent = "统一标签：";
+    const tagsIn = document.createElement("input");
+    tagsIn.type = "text";
+    tagsIn.value = state.commonTags;
+    tagsIn.placeholder = "逗号分隔，如 ChatGPT, 手绘";
+    tagsIn.addEventListener("input", () => { state.commonTags = tagsIn.value; });
+    tagsLabel.appendChild(tagsIn);
+
+    const folderLabel = document.createElement("label");
+    folderLabel.textContent = "归入文件夹（可选）：";
+    const folderIn = document.createElement("input");
+    folderIn.type = "text";
+    folderIn.value = state.folder;
+    folderIn.placeholder = "留空则不分组";
+    folderIn.addEventListener("input", () => { state.folder = folderIn.value.trim(); });
+    folderLabel.appendChild(folderIn);
+
+    const orgLabel = document.createElement("label");
+    const orgChk = document.createElement("input");
+    orgChk.type = "checkbox";
+    orgChk.checked = state.autoOrganize;
+    orgChk.addEventListener("change", () => { state.autoOrganize = orgChk.checked; });
+    orgLabel.append(orgChk, document.createTextNode("AI 自动整理提示词与标签"));
+
+    row2.append(tagsLabel, folderLabel, orgLabel);
+    toolbar.append(row1, row2);
+
+    // List
+    listEl = document.createElement("div");
+    listEl.className = "list";
+
+    // Footer
+    const foot = document.createElement("div");
+    foot.className = "foot";
+    const footInfo = document.createElement("div");
+    footInfo.className = "foot-info";
+    summaryEl = document.createElement("div");
+    summaryEl.className = "foot-summary";
+    progressTrackEl = document.createElement("div");
+    progressTrackEl.className = "progress-track";
+    progressTrackEl.hidden = true;
+    progressBarEl = document.createElement("div");
+    progressBarEl.className = "progress-bar";
+    progressTrackEl.appendChild(progressBarEl);
+    footInfo.append(summaryEl, progressTrackEl);
+
+    const footBtns = document.createElement("div");
+    footBtns.className = "pills";
+    retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "btn";
+    retryBtn.textContent = "重试失败项";
+    retryBtn.hidden = true;
+    retryBtn.addEventListener("click", () => runBatchImport({ onlyFailed: true }));
+
+    importBtn = document.createElement("button");
+    importBtn.type = "button";
+    importBtn.className = "btn btn-primary";
+    importBtn.textContent = "📌 批量录入灵感库";
+    importBtn.addEventListener("click", () => runBatchImport({ onlyFailed: false }));
+
+    footBtns.append(retryBtn, importBtn);
+    foot.append(footInfo, footBtns);
+
+    modal.append(head, toolbar, listEl, foot);
+    backdropEl.appendChild(modal);
+    shadowRoot.appendChild(backdropEl);
+
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && backdropEl && !backdropEl.hidden && !state.importing) {
+        closeBatchPicker();
+      }
+    });
+
+    return shadowRoot;
+  }
+
+  function showToast(msg, isError = false) {
+    const root = ensureShadowUI();
+    const old = root.querySelector(".toast");
+    if (old) old.remove();
+    const div = document.createElement("div");
+    div.className = "toast" + (isError ? " is-err" : "");
+    div.textContent = msg;
+    root.appendChild(div);
+    setTimeout(() => div.remove(), 3600);
+  }
+
+  function visibleGroups() {
+    if (state.filter === "all") return state.groups;
+    return state.groups.filter((g) => g.kind === state.filter);
+  }
+
+  function updateFilterButtons() {
+    const imgCount = state.groups.filter((g) => g.kind === "image_group").length;
+    const prmCount = state.groups.filter((g) => g.kind === "prompt_only").length;
+    const labels = {
+      all: `全部 (${state.groups.length})`,
+      image_group: `含图片组 (${imgCount})`,
+      prompt_only: `纯提示词 (${prmCount})`,
+    };
+    Object.entries(filterButtons).forEach(([id, btn]) => {
+      btn.textContent = labels[id] || id;
+      btn.classList.toggle("is-active", state.filter === id);
+    });
+  }
+
+  function countSelectedEntries(groups = state.groups) {
+    let groupCount = 0;
+    let imageEntries = 0;
+    let promptOnlyEntries = 0;
+    for (const g of groups) {
+      if (!g.checked) continue;
+      if (g.kind === "image_group") {
+        const checkedImgs = g.images.filter((im) => im.checked);
+        if (checkedImgs.length > 0) {
+          groupCount++;
+          imageEntries += checkedImgs.length;
+        }
+      } else if (cleanText(g.prompt)) {
+        groupCount++;
+        promptOnlyEntries++;
+      }
+    }
+    return {
+      groupCount,
+      imageEntries,
+      promptOnlyEntries,
+      totalEntries: imageEntries + promptOnlyEntries,
+    };
+  }
+
+  function updateFooterSummary() {
+    if (!summaryEl || !importBtn) return;
+    const stats = countSelectedEntries();
+    if (stats.totalEntries === 0) {
+      summaryEl.textContent = "请至少勾选 1 组图片或提示词";
+      importBtn.disabled = true;
+      importBtn.textContent = "📌 批量录入灵感库 (0)";
+    } else {
+      const parts = [];
+      if (stats.imageEntries > 0) parts.push(`${stats.imageEntries} 张图片`);
+      if (stats.promptOnlyEntries > 0) parts.push(`${stats.promptOnlyEntries} 条纯提示词`);
+      summaryEl.textContent = `已选 ${stats.groupCount} 组（${parts.join(" + ")}），共将录入 ${stats.totalEntries} 条灵感`;
+      importBtn.disabled = state.importing;
+      importBtn.textContent = state.importing ? "正在录入…" : `📌 批量录入灵感库 (${stats.totalEntries})`;
+    }
+    const failedCount = state.groups.filter((g) => g.status === "error").length;
+    if (retryBtn) {
+      retryBtn.hidden = failedCount === 0 || state.importing;
+      retryBtn.textContent = `重试失败项 (${failedCount})`;
+    }
+  }
+
+  function renderGroupList() {
+    if (!listEl) return;
+    listEl.replaceChildren();
+    const items = visibleGroups();
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = state.groups.length === 0
+        ? "当前页面暂未检测到 ChatGPT 生成图片或提示词代码块。你可以先上下滚动对话加载历史消息，再点击右上角「↻ 重新扫描页面」。"
+        : "当前筛选条件下没有内容，可切换上方「全部」查看。";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const g of items) {
+      const card = document.createElement("div");
+      card.className = "card" + (g.checked ? " is-checked" : "") + (state.focusGroupId === g.id ? " is-focus" : "");
+      card.dataset.groupId = g.id;
+
+      // Card Header
+      const head = document.createElement("div");
+      head.className = "card-head";
+
+      const grpChk = document.createElement("input");
+      grpChk.type = "checkbox";
+      grpChk.checked = g.checked;
+      grpChk.disabled = state.importing;
+      grpChk.setAttribute("aria-label", `勾选组：${g.title}`);
+      grpChk.addEventListener("change", () => {
+        g.checked = grpChk.checked;
+        if (g.kind === "image_group") {
+          const hasAny = g.images.some((im) => im.checked);
+          if (g.checked && !hasAny) {
+            g.images.forEach((im) => { im.checked = true; });
+          } else if (!g.checked) {
+            g.images.forEach((im) => { im.checked = false; });
+          }
+        }
+        renderGroupList();
+        updateFooterSummary();
+      });
+
+      const badge = document.createElement("span");
+      badge.className = "kind-badge" + (g.kind === "image_group" ? " is-img" : "");
+      if (g.kind === "image_group") {
+        const selCnt = g.images.filter((im) => im.checked).length;
+        badge.textContent = `🎨 图文组 · ${selCnt}/${g.images.length} 图`;
+      } else {
+        badge.textContent = "📝 纯提示词";
+      }
+
+      const titleIn = document.createElement("input");
+      titleIn.type = "text";
+      titleIn.className = "group-title-in";
+      titleIn.value = g.title;
+      titleIn.placeholder = "灵感标题";
+      titleIn.disabled = state.importing;
+      titleIn.addEventListener("input", () => { g.title = titleIn.value; });
+
+      head.append(grpChk, badge, titleIn);
+
+      if (g.status && g.status !== "idle") {
+        const stPill = document.createElement("span");
+        stPill.className = "status-pill " + (g.status === "done" ? "is-ok" : g.status === "error" ? "is-err" : "is-busy");
+        stPill.textContent = g.statusText || (g.status === "done" ? "✓ 已入库" : g.status === "error" ? "录入失败" : "录入中…");
+        head.appendChild(stPill);
+      }
+      card.appendChild(head);
+
+      // Image Grid (per-image selectable thumbnails)
+      if (g.images.length > 0) {
+        const grid = document.createElement("div");
+        grid.className = "img-grid";
+        g.images.forEach((im, idx) => {
+          const tile = document.createElement("div");
+          tile.className = "img-tile" + (im.checked ? " is-checked" : "");
+
+          const imgEl = document.createElement("img");
+          imgEl.src = im.url;
+          imgEl.alt = im.alt || `图片 ${idx + 1}`;
+          imgEl.loading = "lazy";
+
+          const chkWrap = document.createElement("span");
+          chkWrap.className = "img-check";
+          const imChk = document.createElement("input");
+          imChk.type = "checkbox";
+          imChk.checked = im.checked;
+          imChk.disabled = state.importing;
+          imChk.setAttribute("aria-label", `选择第 ${idx + 1} 张图`);
+          chkWrap.appendChild(imChk);
+
+          const toggleImg = (nextChecked) => {
+            if (state.importing) return;
+            im.checked = nextChecked;
+            g.checked = g.images.some((x) => x.checked);
+            renderGroupList();
+            updateFooterSummary();
+          };
+          imChk.addEventListener("click", (ev) => ev.stopPropagation());
+          imChk.addEventListener("change", () => toggleImg(imChk.checked));
+          tile.addEventListener("click", () => toggleImg(!im.checked));
+
+          tile.append(imgEl, chkWrap);
+          if (im.width > 0 && im.height > 0) {
+            const dim = document.createElement("span");
+            dim.className = "img-dim";
+            dim.textContent = `${im.width}×${im.height}`;
+            tile.appendChild(dim);
+          }
+          grid.appendChild(tile);
+        });
+        card.appendChild(grid);
+      }
+
+      // Prompt Source Switcher + Editable Textarea
+      const promptBar = document.createElement("div");
+      promptBar.className = "prompt-bar";
+      const pHint = document.createElement("span");
+      pHint.textContent = g.images.length > 1
+        ? `匹配的提示词（勾选的 ${g.images.filter((x) => x.checked).length} 张图将共享此提示词，可直接编辑）：`
+        : "匹配的提示词（可直接编辑）：";
+      promptBar.appendChild(pHint);
+
+      if (g.userPrompt && g.assistantPrompt && g.userPrompt !== g.assistantPrompt) {
+        const sw = document.createElement("div");
+        sw.className = "mode-switch";
+        [
+          { mode: "user", label: "用户提示词" },
+          { mode: "assistant", label: "助手提示词" },
+          { mode: "merged", label: "合并两者" },
+        ].forEach((m) => {
+          const mb = document.createElement("button");
+          mb.type = "button";
+          mb.className = "mode-btn" + (g.promptMode === m.mode ? " is-active" : "");
+          mb.textContent = m.label;
+          mb.disabled = state.importing;
+          mb.addEventListener("click", () => {
+            g.promptMode = m.mode;
+            g.prompt = m.mode === "user"
+              ? g.userPrompt
+              : m.mode === "assistant"
+                ? g.assistantPrompt
+                : buildMergedPrompt(g.userPrompt, g.assistantPrompt);
+            renderGroupList();
+          });
+          sw.appendChild(mb);
+        });
+        promptBar.appendChild(sw);
+      }
+
+      const ta = document.createElement("textarea");
+      ta.className = "group-prompt-ta";
+      ta.value = g.prompt;
+      ta.placeholder = "可补充或微调提示词内容…";
+      ta.disabled = state.importing;
+      ta.addEventListener("input", () => {
+        g.prompt = ta.value;
+        updateFooterSummary();
+      });
+
+      card.append(promptBar, ta);
+      listEl.appendChild(card);
+    }
+
+    if (state.focusGroupId) {
+      const target = listEl.querySelector(`[data-group-id="${state.focusGroupId}"]`);
+      if (target) {
+        requestAnimationFrame(() => target.scrollIntoView({ behavior: "smooth", block: "center" }));
+      }
+      state.focusGroupId = null;
+    }
+  }
+
+  function updateHeaderStats() {
+    const imgGroupCnt = state.groups.filter((g) => g.kind === "image_group").length;
+    const totalImgs = state.groups.reduce((acc, g) => acc + g.images.length, 0);
+    const prmOnlyCnt = state.groups.filter((g) => g.kind === "prompt_only").length;
+    if (subEl) {
+      subEl.textContent = `共解析 ${state.groups.length} 组：${imgGroupCnt} 组图文（${totalImgs} 张图）· ${prmOnlyCnt} 条纯提示词`;
+    }
+    if (fabBadge) {
+      fabBadge.textContent = state.groups.length > 0
+        ? (totalImgs > 0 ? `${imgGroupCnt} 组 · ${totalImgs} 图` : `${prmOnlyCnt} 条`)
+        : "扫描";
+    }
+  }
+
+  function rescanAndRender({ onlyTurnEl = null } = {}) {
+    const fresh = scanChatGPTPage(document);
+    if (onlyTurnEl) {
+      let matchedId = null;
+      fresh.forEach((g) => {
+        const hit = g.turnEl === onlyTurnEl || (g.turnEl && onlyTurnEl.contains(g.turnEl));
+        g.checked = hit;
+        g.images.forEach((im) => { im.checked = hit; });
+        if (hit && !matchedId) matchedId = g.id;
+      });
+      state.focusGroupId = matchedId;
+      state.filter = "all";
+    }
+    state.groups = fresh;
+    updateHeaderStats();
+    updateFilterButtons();
+    renderGroupList();
+    updateFooterSummary();
+  }
+
+  function openBatchPicker(opts = {}) {
+    ensureShadowUI();
+    rescanAndRender(opts);
+    backdropEl.hidden = false;
+  }
+
+  function closeBatchPicker() {
+    if (backdropEl) backdropEl.hidden = true;
+  }
+
+  async function runBatchImport({ onlyFailed = false } = {}) {
+    if (state.importing) return;
+    const targetGroups = state.groups.filter((g) => {
+      if (!g.checked) return false;
+      if (onlyFailed && g.status !== "error") return false;
+      if (g.kind === "image_group") return g.images.some((im) => im.checked);
+      return Boolean(cleanText(g.prompt));
+    });
+    if (!targetGroups.length) return;
+
+    // Build flat task queue while tracking group-level results
+    const tasks = [];
+    for (const g of targetGroups) {
+      if (g.kind === "image_group") {
+        const imgs = g.images.filter((im) => im.checked);
+        imgs.forEach((im, idx) => {
+          tasks.push({ group: g, img: im, imgIndex: idx, imgTotal: imgs.length });
+        });
+      } else {
+        tasks.push({ group: g, img: null, imgIndex: 0, imgTotal: 0 });
+      }
+    }
+
+    state.importing = true;
+    const tags = parseTagInput(state.commonTags);
+    const folder = state.folder.trim();
+    const autoOrganize = state.autoOrganize;
+
+    const groupStats = new Map();
+    targetGroups.forEach((g) => {
+      g.status = "busy";
+      g.statusText = "等待录入…";
+      groupStats.set(g.id, { ok: 0, fail: 0, lastErr: "" });
+    });
+
+    if (progressTrackEl) progressTrackEl.hidden = false;
+    if (progressBarEl) progressBarEl.style.width = "0%";
+    renderGroupList();
+    updateFooterSummary();
+
+    let okCount = 0;
+    let failCount = 0;
+
+    for (let i = 0; i < tasks.length; i++) {
+      const { group, img, imgIndex, imgTotal } = tasks[i];
+      const gs = groupStats.get(group.id);
+      group.status = "busy";
+      group.statusText = imgTotal > 1 ? `抓取第 ${imgIndex + 1}/${imgTotal} 张…` : "抓取入库中…";
+      if (summaryEl) summaryEl.textContent = `正在录入 ${i + 1} / ${tasks.length}…`;
+      renderGroupList();
+
+      let imageDataUrl = "";
+      if (img) {
+        imageDataUrl = await captureImageDataUrl(img);
+      }
+      const baseTitle = String(group.title || "").trim() || deriveTitle(group.prompt, "ChatGPT 灵感");
+      const finalTitle = imgTotal > 1 ? `${baseTitle} (${imgIndex + 1}/${imgTotal})` : baseTitle;
+      const promptText = cleanText(group.prompt);
+
+      try {
+        const res = await sendClipPayload({
+          title: finalTitle,
+          imageUrl: img?.url || "",
+          imageDataUrl,
+          prompt: promptText,
+          rawText: promptText,
+          sourceUrl: group.sourceUrl || location.href,
+          sourceAuthor: "ChatGPT",
+          sourceChannel: "chatgpt",
+          tags,
+          folder,
+          autoOrganize,
+        });
+        if (res?.ok) {
+          okCount++;
+          gs.ok++;
+        } else {
+          failCount++;
+          gs.fail++;
+          gs.lastErr = res?.error || "入库失败";
+        }
+      } catch (err) {
+        failCount++;
+        gs.fail++;
+        gs.lastErr = err?.message || "扩展通信异常";
+      }
+
+      if (progressBarEl) {
+        progressBarEl.style.width = `${Math.round(((i + 1) / tasks.length) * 100)}%`;
+      }
+
+      // Finalize group pill once all tasks for this group have finished
+      const doneForGroup = gs.ok + gs.fail;
+      const expectedForGroup = imgTotal > 0 ? imgTotal : 1;
+      if (doneForGroup >= expectedForGroup) {
+        if (gs.fail === 0) {
+          group.status = "done";
+          group.statusText = expectedForGroup > 1 ? `✓ 已入库 ${gs.ok} 张` : "✓ 已入库";
+          group.checked = false;
+          group.images.forEach((im) => { im.checked = false; });
+        } else if (gs.ok > 0) {
+          group.status = "error";
+          group.statusText = `成功 ${gs.ok} / 失败 ${gs.fail}`;
+        } else {
+          group.status = "error";
+          group.statusText = gs.lastErr.slice(0, 24) || "录入失败";
+        }
+      }
+    }
+
+    state.importing = false;
+    renderGroupList();
+    updateFooterSummary();
+
+    if (failCount === 0) {
+      showToast(`✓ 已批量录入 ${okCount} 条 ChatGPT 灵感到手绘风！`);
+    } else if (okCount > 0) {
+      showToast(`已录入 ${okCount} 条，${failCount} 条失败（可点「重试失败项」）`, true);
+    } else {
+      showToast(`批量录入失败（${failCount} 条），请检查手绘风客户端是否已启动并配对`, true);
+    }
+  }
+
+  // ---------- Inline Quick Button on ChatGPT Assistant Turns ----------
+
+  function attachInlineTurnButtons() {
+    const turns = getTurnNodes(document);
+    for (const t of turns) {
+      if (t.role !== "assistant") continue;
+      if (t.el.getAttribute(TURN_MARK) === "1") continue;
+      const imgs = extractDeduplicatedImages(t.contentEl);
+      if (!imgs.length) continue;
+
+      t.el.setAttribute(TURN_MARK, "1");
+      const wrap = document.createElement("div");
+      wrap.setAttribute("data-handraw-cgpt-ui", "1");
+      wrap.className = "handraw-cgpt-inline-bar";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "handraw-cgpt-inline-btn";
+      btn.textContent = imgs.length > 1
+        ? `📌 勾选收进手绘风 (${imgs.length}图)`
+        : "📌 收进手绘风灵感库";
+      btn.title = "打开手绘风批量抓取面板并定位到此组提示词与图片";
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openBatchPicker({ onlyTurnEl: t.el });
+      });
+
+      wrap.appendChild(btn);
+      t.el.appendChild(wrap);
+    }
+  }
+
+  let scanTimer = null;
+  function scheduleRefresh() {
+    if (scanTimer) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      ensureShadowUI();
+      attachInlineTurnButtons();
+      if (!backdropEl || backdropEl.hidden) {
+        const preview = scanChatGPTPage(document);
+        const imgGroups = preview.filter((g) => g.kind === "image_group").length;
+        const totalImgs = preview.reduce((acc, g) => acc + g.images.length, 0);
+        if (fabBadge) {
+          fabBadge.textContent = preview.length > 0
+            ? (totalImgs > 0 ? `${imgGroups} 组 · ${totalImgs} 图` : `${preview.length} 条`)
+            : "扫描";
+        }
+      }
+    }, 450);
+  }
+
+  if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (msg?.type === "openChatGPTBatchPicker") {
+        openBatchPicker();
+        sendResponse({ ok: true, count: state.groups.length });
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // Expose helper hooks for automated testing & debugging
+  window.__HANDRAW_CHATGPT_CLIPPER__ = {
+    scanChatGPTPage,
+    openBatchPicker,
+    closeBatchPicker,
+    canonicalImageKey,
+    getState: () => state,
+  };
+
+  if (document.body) {
+    ensureShadowUI();
+    scheduleRefresh();
+    const obs = new MutationObserver(() => scheduleRefresh());
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+})();

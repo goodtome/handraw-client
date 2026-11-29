@@ -1,0 +1,36 @@
+.handraw-cgpt-inline-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+  padding: 0 4px;
+}
+
+.handraw-cgpt-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(183, 66, 39, 0.42);
+  background: rgba(246, 243, 236, 0.96);
+  color: #B74227;
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.handraw-cgpt-inline-btn:hover {
+  background: #B74227;
+  color: #FFFDF9;
+  border-color: #B74227;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .handraw-cgpt-inline-btn {
+    transition: none;
+  }
+}

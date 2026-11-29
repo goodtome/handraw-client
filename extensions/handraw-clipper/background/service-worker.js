@@ -209,7 +209,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const MAX_CLIP_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_CLIP_IMAGE_BYTES = 10 * 1024 * 1024;
 
 function arrayBufferToBase64(buf) {
   const bytes = new Uint8Array(buf);
@@ -222,26 +222,27 @@ function arrayBufferToBase64(buf) {
 }
 
 // Fetch the target image inside Chrome's network context (inheriting browser
-// proxy extensions & session cookies) and pass it as a data URL so the local
-// desktop client never fails downloading pbs.twimg.com directly (#193).
+// proxy extensions & session cookies for ChatGPT/authenticated assets) and pass
+// it as a data URL so the local desktop client never hits 403 or proxy gaps (#193, #221).
 async function fetchImageAsDataUrl(imageUrl) {
   const url = String(imageUrl || "").trim();
   if (!/^https?:\/\//i.test(url)) return "";
+  const needsAuthCookies = /^https:\/\/(?:chatgpt\.com|chat\.openai\.com|[^/]*\.oaiusercontent\.com)\//i.test(url);
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8000);
+  const timer = setTimeout(() => ctrl.abort(), 12000);
   try {
     const resp = await fetch(url, {
       method: "GET",
-      credentials: "omit",
+      credentials: needsAuthCookies ? "include" : "omit",
       cache: "force-cache",
       signal: ctrl.signal,
     });
     if (!resp.ok) return "";
     const ct = String(resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-    if (ct && !ct.startsWith("image/")) return "";
+    if (ct && !ct.startsWith("image/") && ct !== "application/octet-stream") return "";
     const buf = await resp.arrayBuffer();
     if (!buf || buf.byteLength < 16 || buf.byteLength > MAX_CLIP_IMAGE_BYTES) return "";
-    const mime = ct && ct.startsWith("image/") ? ct : "image/jpeg";
+    const mime = ct && ct.startsWith("image/") ? ct : "image/png";
     return `data:${mime};base64,${arrayBufferToBase64(buf)}`;
   } catch {
     return "";
@@ -527,7 +528,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     rawText: fallbackText || pageTitle,
     prompt: fallbackText,
     sourceUrl: pageUrl,
-    sourceChannel: /x\.com|twitter\.com/i.test(pageUrl) ? "x" : "chrome",
+    sourceChannel: /x\.com|twitter\.com/i.test(pageUrl)
+      ? "x"
+      : (/chatgpt\.com|chat\.openai\.com/i.test(pageUrl) ? "chatgpt" : "chrome"),
   }, tab?.id || null);
 });
 

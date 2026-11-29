@@ -1,10 +1,12 @@
 import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, remoteThumb, showModal, toast } from "../api.js";
+import { categoryDefaultPrice, createAutoShareMicroPill, getAutoShareSnapshot } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
 const SOURCE_LABELS = {
   x: "X 采集",
+  chatgpt: "ChatGPT 抓取",
   xiaohongshu: "小红书",
   chrome: "浏览器剪藏",
   web: "网页采集",
@@ -1096,6 +1098,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
             sourceUrl: effectiveSrc,
             sourceAuthor: entry.extractedAuthor,
             autoOrganize: useAI,
+            autoShareSkip: Boolean(inspAutoSharePill.getValue().skip),
           });
           entry.status = "done";
           entry.savedItem = res.item || null;
@@ -1155,10 +1158,20 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
     },
   }, "收进灵感库");
 
+  const inspAutoSharePill = createAutoShareMicroPill({ kind: "inspiration" });
+  inspAutoSharePill.el.style.marginRight = "auto";
+
   showModal("收集新灵感", body, [
+    inspAutoSharePill.el,
     cancelBtn,
     saveBtn,
-  ], { className: "modal-create-insp", onClose: cleanup });
+  ], {
+    className: "modal-create-insp",
+    onClose: () => {
+      inspAutoSharePill.destroy();
+      cleanup();
+    },
+  });
 }
 
 function openCreateFolderModal(existingFolders, onCreated) {
@@ -1743,12 +1756,37 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
                 });
               },
             }, "💬 带入聊天改写"),
+            !cur.publishedId && !cur.runIsSkill && !cur.runPublishedWorkId && Boolean(cur.imagePath || cur.imageUrl) && Boolean(cur.prompt || cur.promptZh || cur.rawText)
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-primary",
+                  title: `按设置中的默认定价一键分享到社区灵感广场`,
+                  onClick: async (ev) => {
+                    const btn = ev.currentTarget;
+                    const defP = categoryDefaultPrice(getAutoShareSnapshot().config, "inspiration");
+                    btn.disabled = true;
+                    const prev = btn.textContent;
+                    btn.textContent = "发布中…";
+                    try {
+                      const res = await api("POST", `/api/inspirations/${encodeURIComponent(cur.id)}/publish`, { price: defP });
+                      if (res?.item) cur = res.item;
+                      toast(`已按默认价（${defP} 积分）分享到社区灵感广场`);
+                      onChanged?.();
+                      renderModal();
+                    } catch (e) {
+                      toast(e.message || "一键分享失败");
+                      btn.disabled = false;
+                      btn.textContent = prev;
+                    }
+                  },
+                }, `⚡ 一键发 (${categoryDefaultPrice(getAutoShareSnapshot().config, "inspiration")}积分)`)
+              : null,
             el("button", {
               type: "button",
               class: "btn btn-accent-soft",
               style: { flex: "1" },
               onClick: () => openShareInspirationModal(cur, ctx, () => onChanged?.()),
-            }, cur.publishedId ? "☁ 更新/再分享" : "☁ 分享到社区赚积分")
+            }, cur.publishedId ? "☁ 更新/再分享" : "☁ 定价分享")
           )
         )
       )

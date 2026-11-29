@@ -538,7 +538,7 @@ func (s *Server) inspirationsList(w http.ResponseWriter, r *http.Request) (any, 
 
 		if srcFilter != "" && srcFilter != "all" {
 			if srcFilter == "web_clip" {
-				if data.Source != "x" && data.Source != "chrome" && data.Source != "web" {
+				if data.Source != "x" && data.Source != "chrome" && data.Source != "web" && data.Source != "chatgpt" {
 					continue
 				}
 			} else if strings.ToLower(data.Source) != srcFilter {
@@ -983,6 +983,8 @@ func (s *Server) inspirationsCreate(w http.ResponseWriter, r *http.Request) (any
 		SuggestedStyle string            `json:"suggestedStyle"`
 		AutoOrganize   bool              `json:"autoOrganize"`
 		SyncCollection bool              `json:"syncCollection"`
+		AutoShareSkip  bool              `json:"autoShareSkip"`
+		AutoSharePrice int               `json:"autoSharePrice"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -1123,6 +1125,7 @@ func (s *Server) inspirationsCreate(w http.ResponseWriter, r *http.Request) (any
 		}
 	}
 	s.Emit("inspirations", map[string]any{"updated": true, "id": item.ID})
+	s.MaybeScheduleInspirationAutoShare(item, body.AutoShareSkip, body.AutoSharePrice)
 	resp := map[string]any{"ok": true, "item": item}
 	if imageWarning != "" {
 		resp["imageWarning"] = imageWarning
@@ -1285,6 +1288,7 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 		SourceAuthor  string   `json:"sourceAuthor"`
 		SourceChannel string   `json:"sourceChannel"`
 		Tags          []string `json:"tags"`
+		Folder        string   `json:"folder"`
 		AutoOrganize  *bool    `json:"autoOrganize"`
 		Truncated     bool     `json:"truncated"`
 		LastClipError *struct {
@@ -1391,10 +1395,20 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 
 	ch := strings.ToLower(strings.TrimSpace(body.SourceChannel))
 	if ch == "" {
-		if strings.Contains(strings.ToLower(body.SourceURL), "x.com") || strings.Contains(strings.ToLower(body.SourceURL), "twitter.com") {
+		lowURL := strings.ToLower(body.SourceURL)
+		if strings.Contains(lowURL, "x.com") || strings.Contains(lowURL, "twitter.com") {
 			ch = "x"
+		} else if strings.Contains(lowURL, "chatgpt.com") || strings.Contains(lowURL, "chat.openai.com") {
+			ch = "chatgpt"
 		} else {
 			ch = "chrome"
+		}
+	}
+	folder := ""
+	if strings.TrimSpace(body.Folder) != "" {
+		if cleanFolder, fErr := cleanInspirationFolderName(body.Folder); fErr == nil {
+			folder = cleanFolder
+			s.ensureInspirationFolder(folder)
 		}
 	}
 	data := inspirationData{
@@ -1404,6 +1418,7 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 		Prompt:       prm,
 		RawText:      rawTxt,
 		Tags:         body.Tags,
+		Folder:       folder,
 		Source:       ch,
 		SourceURL:    strings.TrimSpace(body.SourceURL),
 		SourceAuthor: strings.TrimSpace(body.SourceAuthor),
@@ -1661,28 +1676,44 @@ func (s *Server) inspirationsOrganize(w http.ResponseWriter, r *http.Request) (a
 	return map[string]any{"ok": true, "item": org}, nil
 }
 
+type inspirationPublishOptions struct {
+	Title      string            `json:"title"`
+	Prompt     string            `json:"prompt"`
+	Notes      string            `json:"notes"`
+	Price      int               `json:"price"`
+	Tags       []string          `json:"tags"`
+	SourceURL  string            `json:"sourceUrl"`
+	Encoded    string            `json:"encoded"`
+	RefEncoded map[string]string `json:"refEncoded"`
+	Images     []string          `json:"images"`
+}
+
 func (s *Server) inspirationsPublish(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body inspirationPublishOptions
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.publishInspirationInternal(r.Context(), id, body)
+}
+
+func (s *Server) publishInspirationInternal(ctx context.Context, id string, body inspirationPublishOptions) (map[string]any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
 	}
-	id := strings.TrimSpace(r.PathValue("id"))
 	cur, err := s.readInspiration(id)
 	if err != nil {
 		return nil, err
 	}
-	var body struct {
-		Title      string            `json:"title"`
-		Prompt     string            `json:"prompt"`
-		Notes      string            `json:"notes"`
-		Price      int               `json:"price"`
-		Tags       []string          `json:"tags"`
-		SourceURL  string            `json:"sourceUrl"`
-		Encoded    string            `json:"encoded"`
-		RefEncoded map[string]string `json:"refEncoded"`
-		Images     []string          `json:"images"`
-	}
-	if err := decode(r, &body); err != nil {
-		return nil, err
+	if cur.PublishedID != "" {
+		return map[string]any{
+			"ok":               true,
+			"id":               cur.PublishedID,
+			"url":              cur.PublishedURL,
+			"fullUrl":          cur.PublishedURL,
+			"item":             cur,
+			"alreadyPublished": true,
+		}, nil
 	}
 	if body.Price < 1 || body.Price > 20 {
 		return nil, bad("灵感提示词须设置 1~20 积分解锁，暂不支持免费分享")
@@ -1760,7 +1791,7 @@ func (s *Server) inspirationsPublish(w http.ResponseWriter, r *http.Request) (an
 		payload["sourceRunId"] = sourceRunID
 	}
 	if len(publishRefs) > 0 {
-		refSpecs, rErr := s.preparePublishRefSpecs(r.Context(), publishRefs, body.RefEncoded)
+		refSpecs, rErr := s.preparePublishRefSpecs(ctx, publishRefs, body.RefEncoded)
 		if rErr != nil {
 			return nil, bad(rErr.Error())
 		}
@@ -1771,12 +1802,15 @@ func (s *Server) inspirationsPublish(w http.ResponseWriter, r *http.Request) (an
 	if len(body.Images) > 0 {
 		payload["images"] = body.Images
 	}
-	rawResp, err := s.Site.Send(r.Context(), http.MethodPost, "/api/inspirations", payload)
+	rawResp, err := s.Site.Send(ctx, http.MethodPost, "/api/inspirations", payload)
 	if err != nil {
 		return nil, err
 	}
 	var resp map[string]any
 	_ = json.Unmarshal(rawResp, &resp)
+	if resp == nil {
+		resp = map[string]any{}
+	}
 
 	pubID, _ := resp["id"].(string)
 	pubURL, _ := resp["url"].(string)

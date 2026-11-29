@@ -37,7 +37,7 @@ function renderRecent(list) {
   if (!items.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "还没有收集记录。在 X 推文下方点「📌 收进手绘风」或在任意图片上右键即可开始。";
+    p.textContent = "还没有收集记录。在 X 推文点「📌 收进手绘风」、在 ChatGPT 点右下角「📌 批量抓取灵感」或在任意图片上右键即可开始。";
     recentListEl.appendChild(p);
     return;
   }
@@ -65,9 +65,20 @@ function normalizeClientInput(raw) {
   return s.replace(/\/api\/inspirations\/clip\/?$/i, "").replace(/\/+$/, "");
 }
 
+function isChatGPTUrl(url) {
+  return /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)\//i.test(String(url || ""));
+}
+
 async function init() {
   try {
-    const st = await chrome.runtime.sendMessage({ type: "getState" });
+    const [st, tabs] = await Promise.all([
+      chrome.runtime.sendMessage({ type: "getState" }),
+      chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []),
+    ]);
+    const activeTab = tabs?.[0] || null;
+    if (isChatGPTUrl(activeTab?.url)) {
+      btnClipNow.textContent = "📌 批量抓取 ChatGPT";
+    }
     if (st?.config) {
       inClientUrl.value = st.config.clientUrl || "";
       inClipToken.value = st.config.clipToken || "";
@@ -122,6 +133,30 @@ btnClipNow.addEventListener("click", async () => {
       setMsg("无法读取当前标签页", "err");
       return;
     }
+
+    // On ChatGPT tabs, open the in-page batch Prompt + Image Group picker (#221).
+    if (isChatGPTUrl(tab.url)) {
+      let opened = false;
+      try {
+        const resp = await chrome.tabs.sendMessage(tab.id, { type: "openChatGPTBatchPicker" });
+        opened = Boolean(resp?.ok);
+      } catch {
+        // Tab may have been open before extension reload; inject content script on demand.
+        try {
+          await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ["content/chatgpt-clipper.css"] }).catch(() => {});
+          await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content/chatgpt-clipper.js"] });
+          const resp = await chrome.tabs.sendMessage(tab.id, { type: "openChatGPTBatchPicker" });
+          opened = Boolean(resp?.ok);
+        } catch {}
+      }
+      if (opened) {
+        window.close();
+        return;
+      }
+      setMsg("未能唤起 ChatGPT 批量面板，请刷新 ChatGPT 页面后重试", "err");
+      return;
+    }
+
     let extracted = { title: tab.title || "", rawText: "", imageUrl: "", sourceUrl: tab.url || "" };
     try {
       const results = await chrome.scripting.executeScript({

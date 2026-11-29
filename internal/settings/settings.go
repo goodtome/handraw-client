@@ -194,6 +194,9 @@ type Settings struct {
 	// KeepSiteGenerationsPrivate stops website-model images from being
 	// published to the community automatically (the website default is public).
 	KeepSiteGenerationsPrivate bool `json:"keepSiteGenerationsPrivate"`
+	// AutoShare configures opt-in automatic community sharing with a grace
+	// buffer, reference-image privacy guardrail, and per-category default prices (#220).
+	AutoShare AutoShareConfig `json:"autoShare"`
 	// ClipToken authenticates the local Chrome Inspiration Clipper extension (#73).
 	ClipToken string `json:"clipToken,omitempty"`
 	// TelemetryDisabled opts out of anonymous desktop usage telemetry (#174).
@@ -205,6 +208,74 @@ type Settings struct {
 	PrivacyConsentVersion string `json:"privacyConsentVersion,omitempty"`
 	// PrivacyConsentAt records the RFC3339 timestamp of the user's consent decision.
 	PrivacyConsentAt string `json:"privacyConsentAt,omitempty"`
+}
+
+// AutoShareCategory configures opt-in automatic sharing & default pricing for
+// one asset kind (#220).
+type AutoShareCategory struct {
+	Enabled      bool `json:"enabled"`
+	DefaultPrice int  `json:"defaultPrice"`
+}
+
+// AutoShareConfig controls opt-in automatic community sharing with a grace
+// buffer, privacy guardrails, and per-category default point pricing (#220).
+type AutoShareConfig struct {
+	Enabled      bool              `json:"enabled"`
+	DelaySeconds int               `json:"delaySeconds"` // 0 | 30 (default) | 120
+	SkipWithRefs bool              `json:"skipWithRefs"` // default true
+	Works        AutoShareCategory `json:"works"`        // allowed: 1, 2, 3, 5, 10, 20; default 2
+	Inspirations AutoShareCategory `json:"inspirations"` // 1..20; default 2
+	Styles       AutoShareCategory `json:"styles"`       // 1..500; default 5
+	Layouts      AutoShareCategory `json:"layouts"`      // 1..500; default 5
+}
+
+// DefaultAutoShare returns the safe opt-in defaults for auto-sharing (#220).
+func DefaultAutoShare() AutoShareConfig {
+	return AutoShareConfig{
+		Enabled:      false,
+		DelaySeconds: 30,
+		SkipWithRefs: true,
+		Works:        AutoShareCategory{Enabled: false, DefaultPrice: 2},
+		Inspirations: AutoShareCategory{Enabled: false, DefaultPrice: 2},
+		Styles:       AutoShareCategory{Enabled: false, DefaultPrice: 5},
+		Layouts:      AutoShareCategory{Enabled: false, DefaultPrice: 5},
+	}
+}
+
+// ValidWorkPrice reports whether p is an allowed community work price tier.
+func ValidWorkPrice(p int) bool {
+	switch p {
+	case 1, 2, 3, 5, 10, 20:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidAutoShareDelay reports whether sec is an allowed grace-period delay.
+func ValidAutoShareDelay(sec int) bool {
+	return sec == 0 || sec == 30 || sec == 120
+}
+
+// NormalizeAutoShare clamps missing or out-of-range fields back to safe defaults.
+func NormalizeAutoShare(in AutoShareConfig) AutoShareConfig {
+	def := DefaultAutoShare()
+	if !ValidAutoShareDelay(in.DelaySeconds) {
+		in.DelaySeconds = def.DelaySeconds
+	}
+	if !ValidWorkPrice(in.Works.DefaultPrice) {
+		in.Works.DefaultPrice = def.Works.DefaultPrice
+	}
+	if in.Inspirations.DefaultPrice < 1 || in.Inspirations.DefaultPrice > 20 {
+		in.Inspirations.DefaultPrice = def.Inspirations.DefaultPrice
+	}
+	if in.Styles.DefaultPrice < 1 || in.Styles.DefaultPrice > 500 {
+		in.Styles.DefaultPrice = def.Styles.DefaultPrice
+	}
+	if in.Layouts.DefaultPrice < 1 || in.Layouts.DefaultPrice > 500 {
+		in.Layouts.DefaultPrice = def.Layouts.DefaultPrice
+	}
+	return in
 }
 
 // CurrentPrivacyConsentVersion identifies the active first-run privacy & usage notice (#191).
@@ -237,6 +308,7 @@ func Defaults() Settings {
 		GalleryMarkets:        DefaultGalleryMarkets(),
 		SkillMarkets:          DefaultSkillMarkets(),
 		ObsidianMarkets:       DefaultObsidianMarkets(),
+		AutoShare:             DefaultAutoShare(),
 	}
 }
 
@@ -383,6 +455,7 @@ func clone(s Settings) Settings {
 	out.GalleryMarkets = backfillOfficialMarkets(out.GalleryMarkets, DefaultGalleryMarkets())
 	out.SkillMarkets = backfillOfficialMarkets(out.SkillMarkets, DefaultSkillMarkets())
 	out.ObsidianMarkets = backfillOfficialMarkets(out.ObsidianMarkets, DefaultObsidianMarkets())
+	out.AutoShare = NormalizeAutoShare(out.AutoShare)
 	return out
 }
 
@@ -415,6 +488,7 @@ func load() Settings {
 	s.GalleryMarkets = backfillOfficialMarkets(s.GalleryMarkets, DefaultGalleryMarkets())
 	s.SkillMarkets = backfillOfficialMarkets(s.SkillMarkets, DefaultSkillMarkets())
 	s.ObsidianMarkets = backfillOfficialMarkets(s.ObsidianMarkets, DefaultObsidianMarkets())
+	s.AutoShare = NormalizeAutoShare(s.AutoShare)
 	return s
 }
 

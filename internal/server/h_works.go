@@ -233,16 +233,33 @@ func (s *Server) workDelete(w http.ResponseWriter, r *http.Request) (any, error)
 	return okv, nil
 }
 
+type workPublishOptions struct {
+	Title    string   `json:"title"`
+	Notes    string   `json:"notes"`
+	Price    int      `json:"price"`
+	ImageIDs []string `json:"imageIds"`
+	// WebP data URLs encoded by the UI (long edge <= 1024), keyed by image id.
+	Encoded map[string]string `json:"encoded"`
+	// Optional WebP data URLs for local reference images, keyed by localPath.
+	RefEncoded map[string]string `json:"refEncoded"`
+}
+
 func (s *Server) workPublish(w http.ResponseWriter, r *http.Request) (any, error) {
-	if !s.Site.LoggedIn() {
+	id := r.PathValue("id")
+	var body workPublishOptions
+	_ = decode(r, &body)
+	return s.publishWorkInternal(r.Context(), id, body)
+}
+
+func (s *Server) publishWorkInternal(ctx context.Context, id string, body workPublishOptions) (map[string]any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
 	}
-	id := r.PathValue("id")
 	run, err := s.DB.GetRun(id)
 	if err != nil {
 		return nil, err
 	}
-	s.reconcileSitePublishedWork(r.Context(), &run)
+	s.reconcileSitePublishedWork(ctx, &run)
 	if run.PublishedWorkID != "" {
 		return map[string]any{
 			"ok":               true,
@@ -258,17 +275,6 @@ func (s *Server) workPublish(w http.ResponseWriter, r *http.Request) (any, error
 	if isDirectPromptRun(run, s.resolveRunRecipe(run, nil)) {
 		return nil, bad("该图片为提示词直出（未调用手绘 Skill，无画风配方），请发布至社区「灵感库」")
 	}
-	var body struct {
-		Title    string   `json:"title"`
-		Notes    string   `json:"notes"`
-		Price    int      `json:"price"`
-		ImageIDs []string `json:"imageIds"`
-		// WebP data URLs encoded by the UI (long edge <= 1024), keyed by image id.
-		Encoded map[string]string `json:"encoded"`
-		// Optional WebP data URLs for local reference images, keyed by localPath.
-		RefEncoded map[string]string `json:"refEncoded"`
-	}
-	_ = decode(r, &body)
 	body.Title = strings.TrimSpace(body.Title)
 	body.Notes = strings.TrimSpace(body.Notes)
 	if len([]rune(body.Title)) > 60 {
@@ -342,7 +348,7 @@ func (s *Server) workPublish(w http.ResponseWriter, r *http.Request) (any, error
 		"recipe":          s.publishRecipe(run),
 	}
 	if runRefs := extractRunRefMeta(run); len(runRefs) > 0 {
-		refSpecs, rErr := s.preparePublishRefSpecs(r.Context(), runRefs, body.RefEncoded)
+		refSpecs, rErr := s.preparePublishRefSpecs(ctx, runRefs, body.RefEncoded)
 		if rErr != nil {
 			return nil, bad(rErr.Error())
 		}
@@ -359,7 +365,7 @@ func (s *Server) workPublish(w http.ResponseWriter, r *http.Request) (any, error
 	if refs := collectRunSiteRefs(run); len(refs) > 0 {
 		payload["sourceTaskIds"] = refs
 	}
-	rawResp, err := s.Site.Send(r.Context(), "POST", "/api/v1/me/generations", payload)
+	rawResp, err := s.Site.Send(ctx, "POST", "/api/v1/me/generations", payload)
 	if err != nil {
 		return nil, err
 	}

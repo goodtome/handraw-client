@@ -311,6 +311,8 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 		License        string   `json:"license"`
 		Tags           []string `json:"tags"`
 		Strict         bool     `json:"strict"`
+		AutoShareSkip  bool     `json:"autoShareSkip"`
+		AutoSharePrice int      `json:"autoSharePrice"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -395,6 +397,7 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 	if settings.Get().AutoSyncResources && s.Site.LoggedIn() {
 		go func() { _, _ = s.syncResourcesInternal(context.Background()) }()
 	}
+	s.MaybeScheduleMineAutoShare("style", docID, name, cover, body.AutoShareSkip, body.AutoSharePrice)
 	return map[string]any{"style": st, "docId": docID, "violations": violations}, nil
 }
 
@@ -409,8 +412,10 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 		PromptEn    string   `json:"prompt_en"`
 		Image       string   `json:"image"`
 		Images      []string `json:"images"`
-		Keywords    []string `json:"keywords"`
-		License     string   `json:"license"`
+		Keywords       []string `json:"keywords"`
+		License        string   `json:"license"`
+		AutoShareSkip  bool     `json:"autoShareSkip"`
+		AutoSharePrice int      `json:"autoSharePrice"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -482,6 +487,7 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 	if settings.Get().AutoSyncResources && s.Site.LoggedIn() {
 		go func() { _, _ = s.syncResourcesInternal(context.Background()) }()
 	}
+	s.MaybeScheduleMineAutoShare("layout", docID, lay.Name, cover, body.AutoShareSkip, body.AutoSharePrice)
 	return map[string]any{"layout": lay, "docId": docID}, nil
 }
 
@@ -907,6 +913,8 @@ func (s *Server) downloadPrivateResourceCover(ctx context.Context, remoteURL str
 }
 
 func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, error) {
+	s.syncResMu.Lock()
+	defer s.syncResMu.Unlock()
 	if !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
 	}

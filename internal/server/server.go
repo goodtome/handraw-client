@@ -92,10 +92,12 @@ type Server struct {
 	login    *loginState
 	dlMu     sync.Mutex
 	pendingDL *DeepLinkIntent
-	cacheMu  sync.Mutex
-	cache    map[string]cached
-	packImg  *packImageFetcher
-	addr     string
+	cacheMu   sync.Mutex
+	cache     map[string]cached
+	syncResMu sync.Mutex
+	autoShare *autoShareManager
+	packImg   *packImageFetcher
+	addr      string
 }
 
 type cached struct {
@@ -183,6 +185,7 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
+		s.StopAutoShare()
 		if s.DSH != nil {
 			s.DSH.Stop()
 		}

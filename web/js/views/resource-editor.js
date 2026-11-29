@@ -1,4 +1,5 @@
 import { api, clear, closeModal, el, localImg, showModal, showStackedModal, toast } from "../api.js";
+import { createAutoShareMicroPill } from "../autoshare.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import {
   extractClipboardImageFiles,
@@ -535,6 +536,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
           prompt_en: desc,
           image: coverImage,
           images: singleImages,
+          autoShareSkip: Boolean(resAutoSharePill.getValue().skip),
         });
         toast(isEdit ? "图型已更新并准备同步" : "图型已创建");
         closeThisModal();
@@ -550,6 +552,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
           traitsEn: desc,
           image: coverImage,
           images: singleImages,
+          autoShareSkip: Boolean(resAutoSharePill.getValue().skip),
         });
         if (res.violations?.length) {
           toast("已保存，建议后续移除特征中的主体词：" + res.violations.join("、"));
@@ -636,6 +639,10 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
     }
   });
 
+  const resAutoSharePill = createAutoShareMicroPill({ kind: isLayout ? "layout" : "style" });
+  resAutoSharePill.el.style.marginRight = "auto";
+  const showAutoSharePill = !initial?.published?.code;
+
   const cancelBtn = el("button", { type: "button", class: "btn", onClick: () => closeThisModal() }, "取消");
   const saveBtn = el("button", { type: "button", class: "btn btn-primary", onClick: () => { void handleSave(); } }, isEdit ? `保存${label}` : `创建${label}`);
 
@@ -650,9 +657,11 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
   };
 
   const openModalFn = stacked ? showStackedModal : showModal;
-  dlg = openModalFn(isEdit ? `编辑我的${label}` : `新建我的${label}`, rootBody, [cancelBtn, saveBtn], {
+  const footBtns = showAutoSharePill ? [resAutoSharePill.el, cancelBtn, saveBtn] : [cancelBtn, saveBtn];
+  dlg = openModalFn(isEdit ? `编辑我的${label}` : `新建我的${label}`, rootBody, footBtns, {
     className: "modal-resource-editor",
     onClose: () => {
+      resAutoSharePill.destroy();
       document.removeEventListener("paste", onPaste);
     },
   });

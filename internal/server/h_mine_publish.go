@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -22,27 +23,34 @@ func (s *Server) publishedState(docID string) json.RawMessage {
 	return nil
 }
 
+type minePublishOptions struct {
+	Price       int      `json:"price"`
+	Description string   `json:"description"`
+	Cover       string   `json:"cover"`
+	Images      []string `json:"images"`
+}
+
 // minePublish publishes a personal style/layout to the website community (#162).
 // Community styles & layouts must be paid (>= 1 point, custom 1..500) and hide
 // their feature prompts on the server. Cover & description are optional when
 // already synced on the resource.
 func (s *Server) minePublish(w http.ResponseWriter, r *http.Request) (any, error) {
-	if !s.Site.LoggedIn() {
-		return nil, site.ErrNotLoggedIn
-	}
 	kind := normMineKind(r.PathValue("kind"))
-	if kind != "style" && kind != "layout" {
-		return nil, bad("只能发布画风或图型")
-	}
 	docID := r.PathValue("id")
-	var body struct {
-		Price       int      `json:"price"`
-		Description string   `json:"description"`
-		Cover       string   `json:"cover"`
-		Images      []string `json:"images"`
-	}
+	var body minePublishOptions
 	if err := decode(r, &body); err != nil {
 		return nil, err
+	}
+	return s.publishMineInternal(r.Context(), kind, docID, body)
+}
+
+func (s *Server) publishMineInternal(ctx context.Context, kind, docID string, body minePublishOptions) (map[string]any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	kind = normMineKind(kind)
+	if kind != "style" && kind != "layout" {
+		return nil, bad("只能发布画风或图型")
 	}
 	if body.Price < 1 {
 		return nil, bad("画风和图型不允许免费分享，最低 1 积分")
@@ -63,7 +71,7 @@ func (s *Server) minePublish(w http.ResponseWriter, r *http.Request) (any, error
 		return nil, bad("示例图最多 9 张")
 	}
 	if prev := s.publishedState(docID); prev != nil {
-		return map[string]any{"ok": true, "published": prev, "idempotent": true}, nil
+		return map[string]any{"ok": true, "published": prev, "idempotent": true, "siteBase": s.Site.Base()}, nil
 	}
 	doc, err := s.DB.GetDoc(kind, docID)
 	if err != nil {
@@ -71,7 +79,7 @@ func (s *Server) minePublish(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	// Publishing needs the latest definition & cover on the website first.
 	if doc.Dirty || doc.RemoteID == "" {
-		if _, err := s.syncResourcesInternal(r.Context()); err != nil {
+		if _, err := s.syncResourcesInternal(ctx); err != nil {
 			return nil, err
 		}
 		if doc, err = s.DB.GetDoc(kind, docID); err != nil || doc.RemoteID == "" || doc.Dirty {
@@ -88,7 +96,7 @@ func (s *Server) minePublish(w http.ResponseWriter, r *http.Request) (any, error
 	if len(body.Images) > 0 {
 		payload["images"] = body.Images
 	}
-	raw, err := s.Site.Send(r.Context(), "POST", "/api/v1/me/resources/"+doc.RemoteID+"/publish", payload)
+	raw, err := s.Site.Send(ctx, "POST", "/api/v1/me/resources/"+doc.RemoteID+"/publish", payload)
 	if err != nil {
 		var ae *site.APIError
 		if errors.As(err, &ae) && ae.Status == 403 && ae.Code != "price_above_level_cap" {

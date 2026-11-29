@@ -1,4 +1,5 @@
 import { api, clear, closeModal, copyText, el, localImg, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
 
 function absSiteUrl(pathOrUrl, siteBase) {
   if (!pathOrUrl) return "";
@@ -84,7 +85,8 @@ export function openShareInspirationModal(item, ctx, onDone) {
     toast("该图片使用手绘 Skill 配方生成，请前往画廊发布为「社区作品」");
     return;
   }
-  let priceVal = item.publishedPrice >= 1 && item.publishedPrice <= 20 ? item.publishedPrice : 5;
+  const savedDefaultInspPrice = categoryDefaultPrice(getAutoShareSnapshot().config, "inspiration");
+  let priceVal = item.publishedPrice >= 1 && item.publishedPrice <= 20 ? item.publishedPrice : savedDefaultInspPrice;
 
   const titleIn = el("input", { class: "input", value: item.title || "", placeholder: "给这张灵感起个一眼看懂的中文标题" });
   const promptIn = el("textarea", {

@@ -68,6 +68,27 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 		LastRecipeID               *string `json:"lastRecipeId"`
 		Onboarded                  *bool   `json:"onboarded"`
 		AcceptPrivacyConsent       *bool   `json:"acceptPrivacyConsent"`
+		AutoShare                  *struct {
+			Enabled      *bool `json:"enabled"`
+			DelaySeconds *int  `json:"delaySeconds"`
+			SkipWithRefs *bool `json:"skipWithRefs"`
+			Works        *struct {
+				Enabled      *bool `json:"enabled"`
+				DefaultPrice *int  `json:"defaultPrice"`
+			} `json:"works"`
+			Inspirations *struct {
+				Enabled      *bool `json:"enabled"`
+				DefaultPrice *int  `json:"defaultPrice"`
+			} `json:"inspirations"`
+			Styles *struct {
+				Enabled      *bool `json:"enabled"`
+				DefaultPrice *int  `json:"defaultPrice"`
+			} `json:"styles"`
+			Layouts *struct {
+				Enabled      *bool `json:"enabled"`
+				DefaultPrice *int  `json:"defaultPrice"`
+			} `json:"layouts"`
+		} `json:"autoShare"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -199,6 +220,69 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 			st.PrivacyConsentVersion = settings.CurrentPrivacyConsentVersion
 			st.PrivacyConsentAt = time.Now().UTC().Format(time.RFC3339)
 		}
+		if body.AutoShare != nil {
+			as := settings.NormalizeAutoShare(st.AutoShare)
+			if body.AutoShare.Enabled != nil {
+				as.Enabled = *body.AutoShare.Enabled
+			}
+			if body.AutoShare.DelaySeconds != nil {
+				if !settings.ValidAutoShareDelay(*body.AutoShare.DelaySeconds) {
+					return fmt.Errorf("缓冲倒计时仅支持 0 秒（立即）、30 秒或 120 秒（2 分钟）")
+				}
+				as.DelaySeconds = *body.AutoShare.DelaySeconds
+			}
+			if body.AutoShare.SkipWithRefs != nil {
+				as.SkipWithRefs = *body.AutoShare.SkipWithRefs
+			}
+			if body.AutoShare.Works != nil {
+				if body.AutoShare.Works.Enabled != nil {
+					as.Works.Enabled = *body.AutoShare.Works.Enabled
+				}
+				if body.AutoShare.Works.DefaultPrice != nil {
+					if !settings.ValidWorkPrice(*body.AutoShare.Works.DefaultPrice) {
+						return fmt.Errorf("社区作品默认积分须为 1 / 2 / 3 / 5 / 10 / 20 之一")
+					}
+					as.Works.DefaultPrice = *body.AutoShare.Works.DefaultPrice
+				}
+			}
+			if body.AutoShare.Inspirations != nil {
+				if body.AutoShare.Inspirations.Enabled != nil {
+					as.Inspirations.Enabled = *body.AutoShare.Inspirations.Enabled
+				}
+				if body.AutoShare.Inspirations.DefaultPrice != nil {
+					p := *body.AutoShare.Inspirations.DefaultPrice
+					if p < 1 || p > 20 {
+						return fmt.Errorf("社区灵感默认积分须在 1~20 之间")
+					}
+					as.Inspirations.DefaultPrice = p
+				}
+			}
+			if body.AutoShare.Styles != nil {
+				if body.AutoShare.Styles.Enabled != nil {
+					as.Styles.Enabled = *body.AutoShare.Styles.Enabled
+				}
+				if body.AutoShare.Styles.DefaultPrice != nil {
+					p := *body.AutoShare.Styles.DefaultPrice
+					if p < 1 || p > 500 {
+						return fmt.Errorf("个人画风默认积分须在 1~500 之间")
+					}
+					as.Styles.DefaultPrice = p
+				}
+			}
+			if body.AutoShare.Layouts != nil {
+				if body.AutoShare.Layouts.Enabled != nil {
+					as.Layouts.Enabled = *body.AutoShare.Layouts.Enabled
+				}
+				if body.AutoShare.Layouts.DefaultPrice != nil {
+					p := *body.AutoShare.Layouts.DefaultPrice
+					if p < 1 || p > 500 {
+						return fmt.Errorf("个人图型默认积分须在 1~500 之间")
+					}
+					as.Layouts.DefaultPrice = p
+				}
+			}
+			st.AutoShare = settings.NormalizeAutoShare(as)
+		}
 		return nil
 	})
 	if err != nil {
@@ -214,6 +298,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 		}
 	}
 	s.Emit("settings", updated)
+	if body.AutoShare != nil {
+		s.EmitAutoShareSnapshot()
+	}
 	return s.getSettings(w, r)
 }
 

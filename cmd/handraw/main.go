@@ -176,6 +176,9 @@ func bootBackend(ctx context.Context) (*server.Server, func(), error) {
 		if ev.Type == "run" {
 			srv.Emit("run", ev)
 			if ev.Status == "done" || ev.Status == "partial" || ev.Status == "failed" {
+				if ev.Status == "done" || ev.Status == "partial" {
+					go srv.MaybeScheduleRunAutoShare(ev.RunID)
+				}
 				go func(runID, st string) {
 					run, err := db.GetRun(runID)
 					if err != nil {

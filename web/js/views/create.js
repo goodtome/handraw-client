@@ -1,4 +1,5 @@
 import { api, clear, closeModal, el, galleryImg, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
+import { categoryDefaultPrice, createAutoShareMicroPill, createAutoShareTargetRibbon, getAutoShareSnapshot, isCategoryAutoShareActive } from "../autoshare.js";
 import { computeResolutionHint, maybeHandleInsufficientCashError, parseEconomy } from "../economy.js";
 import { openRecipeEditor, openRecipeManagerModal } from "./recipes.js";
 import { mountSlotPanels } from "../plugins-host.js";
@@ -1105,6 +1106,11 @@ export async function renderCreate(root, ctx, params = {}) {
   };
   syncSiteModelGuard();
 
+  const autoSharePill = createAutoShareMicroPill({
+    getKind: () => (state.directPrompt ? "inspiration" : "work"),
+    onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
+  });
+
   const composer = el("form", { class: "make-image-composer", action: "/api/studio/chat-plan", method: "post" },
     expandComposerBtn,
     fileInput,
@@ -1118,7 +1124,7 @@ export async function renderCreate(root, ctx, params = {}) {
         planModelField,
         imageModelField
       ),
-      el("div", { class: "make-image-composer-actions" }, clearBtn, stopBtn, submitBtn)
+      el("div", { class: "make-image-composer-actions" }, autoSharePill.el, clearBtn, stopBtn, submitBtn)
     )
   );
   composer.addEventListener("submit", (e) => {
@@ -1183,6 +1189,7 @@ export async function renderCreate(root, ctx, params = {}) {
     directCountChoices.classList.toggle("hidden", !isDirect);
     recipeRow.classList.toggle("hidden", isDirect);
     redrawRow.classList.toggle("hidden", isDirect);
+    autoSharePill.refresh();
     rollDiceBtn.classList.toggle("hidden", isDirect);
     saveRecipeBtn.classList.toggle("hidden", isDirect);
     headerSubtitle.textContent = isDirect
@@ -1634,6 +1641,29 @@ export async function renderCreate(root, ctx, params = {}) {
             class: "btn btn-sm",
             onClick: () => generateTurnItems(turn, [item], false),
           }, "🔄 重新生成"),
+          item.runId && !turn.directPrompt && !isCategoryAutoShareActive(getAutoShareSnapshot().config, "work")
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-accent-soft",
+                title: "使用设置中保存的默认积分一键发布为社区作品",
+                onClick: async (ev) => {
+                  const btn = ev.currentTarget;
+                  const price = categoryDefaultPrice(getAutoShareSnapshot().config, "work");
+                  btn.disabled = true;
+                  const prev = btn.textContent;
+                  btn.textContent = "发布中…";
+                  try {
+                    await api("POST", `/api/works/${encodeURIComponent(item.runId)}/publish`, { price });
+                    toast(`已按默认价（${price} 积分）发布到社区作品`);
+                    btn.textContent = "✓ 已发布";
+                  } catch (e) {
+                    toast(e.message || "一键发布失败");
+                    btn.disabled = false;
+                    btn.textContent = prev;
+                  }
+                },
+              }, `⚡ 一键发 (${categoryDefaultPrice(getAutoShareSnapshot().config, "work")}积分)`)
+            : null,
           item.runId
             ? el("button", {
                 type: "button",
@@ -1644,6 +1674,10 @@ export async function renderCreate(root, ctx, params = {}) {
         ),
         dim ? el("span", { class: "muted mono", style: { fontSize: "11.5px" } }, dim) : null
       ));
+      if (item.runId) {
+        const ribbon = createAutoShareTargetRibbon(item.runId);
+        stageBox.appendChild(ribbon.el);
+      }
     }
   }
 
@@ -2254,6 +2288,7 @@ export async function renderCreate(root, ctx, params = {}) {
         galleryRefs: payloadGalleryRefs,
         items: payloadItems,
         recipe: payloadRecipe,
+        autoShareSkip: Boolean(autoSharePill.getValue().skip),
       });
 
       if (res.needConfirm) {

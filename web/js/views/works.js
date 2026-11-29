@@ -1,4 +1,5 @@
 import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { categoryDefaultPrice, createAutoShareTargetRibbon, getAutoShareSnapshot } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { drawPosts, openPostEditor } from "./posts.js";
@@ -324,8 +325,9 @@ async function openRunDetail(runId, ctx, onChanged) {
   let zoomed = false;
   let activeTab = "details"; // "details" | "publish"
   const publishMode = isDirectPrompt ? "inspiration" : "work"; // Strictly mutually exclusive (#118)
-  let workPrice = 2;
-  let inspPrice = 5;
+  const autoShareCfg = getAutoShareSnapshot().config;
+  let workPrice = categoryDefaultPrice(autoShareCfg, "work");
+  let inspPrice = categoryDefaultPrice(autoShareCfg, "inspiration");
   let publishedInspReceipt = run.publishedInspirationId
     ? { id: run.publishedInspirationId, url: run.publishedInspirationUrl || "", price: 0 }
     : null;
@@ -898,16 +900,49 @@ async function openRunDetail(runId, ctx, onChanged) {
         pane.appendChild(preSkillCard);
         pane.appendChild(postSkillCard);
       }
+      const asRibbon = createAutoShareTargetRibbon(run.id);
+      pane.appendChild(asRibbon.el);
+
+      const isAlreadyPublished = Boolean(run.publishedWorkId || publishedInspReceipt);
       inspectorFoot.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } },
-        run.publishedWorkId || publishedInspReceipt ? "✓ 已分享到社区" : "图片仅存于本地，主动发布才公开"
+        isAlreadyPublished ? "✓ 已分享到社区" : "图片仅存于本地，主动或按规则发布才公开"
       ));
-      inspectorFoot.appendChild(el("button", {
+      const footActions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+      if (!isAlreadyPublished && !isDirectPrompt && doneImages.length > 0) {
+        const defP = categoryDefaultPrice(getAutoShareSnapshot().config, "work");
+        footActions.appendChild(el("button", {
+          type: "button",
+          class: "btn btn-sm btn-accent-soft",
+          title: `使用默认定价（${defP} 积分）一键发布到社区作品`,
+          onClick: async (ev) => {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            const prev = btn.textContent;
+            btn.textContent = "发布中…";
+            try {
+              const res = await api("POST", `/api/works/${encodeURIComponent(run.id)}/publish`, { price: defP });
+              run.publishedWorkId = res.workId;
+              run.publishedUrl = res.url;
+              run._publishedPrice = defP;
+              toast(`已按默认价（${defP} 积分）发布到社区作品`);
+              renderPane();
+              onChanged?.();
+            } catch (e) {
+              toast(e.message || "一键发布失败");
+              btn.disabled = false;
+              btn.textContent = prev;
+            }
+          },
+        }, `⚡ 一键发 (${defP}积分)`));
+      }
+      footActions.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: () => { activeTab = "publish"; renderPane(); },
       }, isDirectPrompt
         ? (publishedInspReceipt ? "查看灵感库分享 →" : "💡 发布到灵感库赚积分 →")
         : (run.publishedWorkId ? "查看发布 / 分享灵感 →" : "☁ 定价发布赚积分 →")));
+      inspectorFoot.appendChild(footActions);
       return;
     }
 
@@ -1128,6 +1163,7 @@ async function openRunDetail(runId, ctx, onChanged) {
             recipe: {},
             refSpecs: runRefs,
             suggestedStyle: "",
+            autoShareSkip: true,
           });
           const inspId = created?.item?.id || created?.id;
           if (!inspId) throw new Error("本地灵感记录创建失败");

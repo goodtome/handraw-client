@@ -860,6 +860,8 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 		GalleryRefs           []GalleryRef     `json:"galleryRefs"`
 		Items                 []generateItem   `json:"items"`
 		Input                 prompt.Input     `json:"input"`
+		AutoShareSkip         bool             `json:"autoShareSkip"`
+		AutoSharePrice        int              `json:"autoSharePrice"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -1185,6 +1187,12 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 		if len(refMetaList) > 0 {
 			metaObj["refs"] = refMetaList
 		}
+		if body.AutoShareSkip {
+			metaObj["autoShareSkip"] = true
+		}
+		if body.AutoSharePrice > 0 {
+			metaObj["autoSharePrice"] = body.AutoSharePrice
+		}
 		runMeta, _ = json.Marshal(metaObj)
 		defaultRunTitle = "直出创作"
 	} else {
@@ -1214,8 +1222,18 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 			body.Resolution,
 			body.Quality,
 		)
-		if len(refMetaList) > 0 {
-			runMeta, _ = json.Marshal(map[string]any{"refs": refMetaList})
+		if len(refMetaList) > 0 || body.AutoShareSkip || body.AutoSharePrice > 0 {
+			metaMap := map[string]any{}
+			if len(refMetaList) > 0 {
+				metaMap["refs"] = refMetaList
+			}
+			if body.AutoShareSkip {
+				metaMap["autoShareSkip"] = true
+			}
+			if body.AutoSharePrice > 0 {
+				metaMap["autoSharePrice"] = body.AutoSharePrice
+			}
+			runMeta, _ = json.Marshal(metaMap)
 		}
 	}
 	run := &store.Run{

@@ -228,6 +228,11 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/open", s.h(s.open))
 
 	// settings, providers, harnesses, plugins, updates
+	m.HandleFunc("GET /api/auto-share", s.h(s.autoShareList))
+	m.HandleFunc("POST /api/auto-share/{id}/skip", s.h(s.autoShareSkip))
+	m.HandleFunc("POST /api/auto-share/{id}/now", s.h(s.autoSharePublishNow))
+	m.HandleFunc("POST /api/auto-share/{id}/retry", s.h(s.autoShareRetry))
+	m.HandleFunc("DELETE /api/auto-share/history", s.h(s.autoShareClearHistory))
 	m.HandleFunc("GET /api/settings", s.h(s.getSettings))
 	m.HandleFunc("PATCH /api/settings", s.h(s.patchSettings))
 	m.HandleFunc("POST /api/settings/works-dir/inspect", s.h(s.inspectWorksDir))

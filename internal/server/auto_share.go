@@ -706,7 +706,7 @@ func (s *Server) executeAutoShareItem(ctx context.Context, id string, returnErr 
 	m.mu.Unlock()
 	s.Emit("auto_share", snapStart)
 
-	pubURL, skippedReason, err := s.publishAutoShareTarget(ctx, item)
+	pubURL, skippedReason, permanentSkip, err := s.publishAutoShareTarget(ctx, item)
 
 	m.mu.Lock()
 	for i := range m.items {
@@ -719,6 +719,10 @@ func (s *Server) executeAutoShareItem(ctx context.Context, id string, returnErr 
 		} else if skippedReason != "" {
 			m.items[i].Status = "skipped"
 			m.items[i].Reason = skippedReason
+			if permanentSkip {
+				m.items[i].UserSkipped = true
+				m.userSkipped[autoShareSkipKey(item.Kind, item.TargetID)] = true
+			}
 		} else {
 			m.items[i].Status = "published"
 			m.items[i].Reason = ""
@@ -741,7 +745,7 @@ func (s *Server) executeAutoShareItem(ctx context.Context, id string, returnErr 
 	s.Emit("auto_share", snapDone)
 
 	// Automatically drain the next wave of historical items once the current wave finishes (#220).
-	if !closed && err == nil && skippedReason == "" && item.Historical && !kindRemainingPending {
+	if !closed && err == nil && (skippedReason == "" || permanentSkip) && item.Historical && !kindRemainingPending {
 		if s.isAutoShareKindEnabled(item.Kind) {
 			go s.ScanHistoricalAutoShare([]string{item.Kind})
 		}
@@ -809,9 +813,31 @@ func compactAutoShareError(err error) string {
 	return msg
 }
 
-func (s *Server) publishAutoShareTarget(ctx context.Context, item AutoShareItem) (pubURL string, skippedReason string, err error) {
+// duplicateAutoShareSkipReason converts community 409 duplicate/similarity rejections
+// into a clean non-error skip reason so auto-publish does not surface noisy failures (#220, handraw-web#625).
+func duplicateAutoShareSkipReason(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	var ae *site.APIError
+	if !errors.As(err, &ae) || ae.Status != 409 {
+		return "", false
+	}
+	switch strings.TrimSpace(ae.Code) {
+	case "duplicate_source_url":
+		return "社区已有相同出处的灵感，已自动跳过", true
+	case "duplicate_inspiration", "similar_content_blocked", "similar_content_warning":
+		return "社区已有相同或高度相似的内容，已自动跳过", true
+	case "already_published_as_work", "already_published_as_inspiration":
+		return "该内容已在社区发布过，已自动跳过", true
+	default:
+		return "社区已存在相同或相似内容，已自动跳过", true
+	}
+}
+
+func (s *Server) publishAutoShareTarget(ctx context.Context, item AutoShareItem) (pubURL string, skippedReason string, permanentSkip bool, err error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
-		return "", "未登录手绘风账号", nil
+		return "", "未登录手绘风账号", false, nil
 	}
 	switch item.Kind {
 	case "work":
@@ -819,10 +845,13 @@ func (s *Server) publishAutoShareTarget(ctx context.Context, item AutoShareItem)
 			Price: item.Price,
 		})
 		if pErr != nil {
-			return "", "", pErr
+			if reason, ok := duplicateAutoShareSkipReason(pErr); ok {
+				return "", reason, true, nil
+			}
+			return "", "", false, pErr
 		}
 		u, _ := res["url"].(string)
-		return u, "", nil
+		return u, "", false, nil
 
 	case "inspiration":
 		inspID := item.TargetID
@@ -830,30 +859,36 @@ func (s *Server) publishAutoShareTarget(ctx context.Context, item AutoShareItem)
 			var prepSkip string
 			inspID, prepSkip, err = s.ensureInspirationForDirectRun(item.TargetID)
 			if err != nil {
-				return "", "", err
+				return "", "", false, err
 			}
 			if prepSkip != "" {
-				return "", prepSkip, nil
+				return "", prepSkip, true, nil
 			}
 		}
 		res, pErr := s.publishInspirationInternal(ctx, inspID, inspirationPublishOptions{
 			Price: item.Price,
 		})
 		if pErr != nil {
-			return "", "", pErr
+			if reason, ok := duplicateAutoShareSkipReason(pErr); ok {
+				return "", reason, true, nil
+			}
+			return "", "", false, pErr
 		}
 		u, _ := res["fullUrl"].(string)
 		if u == "" {
 			u, _ = res["url"].(string)
 		}
-		return u, "", nil
+		return u, "", false, nil
 
 	case "style", "layout":
 		res, pErr := s.publishMineInternal(ctx, item.Kind, item.TargetID, minePublishOptions{
 			Price: item.Price,
 		})
 		if pErr != nil {
-			return "", "", pErr
+			if reason, ok := duplicateAutoShareSkipReason(pErr); ok {
+				return "", reason, true, nil
+			}
+			return "", "", false, pErr
 		}
 		base, _ := res["siteBase"].(string)
 		base = strings.TrimRight(firstStr(base, s.Site.Base()), "/")
@@ -864,23 +899,23 @@ func (s *Server) publishAutoShareTarget(ctx context.Context, item AutoShareItem)
 			}
 			if json.Unmarshal(raw, &p) == nil {
 				if strings.HasPrefix(p.URL, "http://") || strings.HasPrefix(p.URL, "https://") {
-					return p.URL, "", nil
+					return p.URL, "", false, nil
 				}
 				if p.URL != "" {
-					return base + p.URL, "", nil
+					return base + p.URL, "", false, nil
 				}
 				if p.Code != "" {
 					seg := "styles"
 					if item.Kind == "layout" {
 						seg = "layouts"
 					}
-					return fmt.Sprintf("%s/%s/%s", base, seg, url.PathEscape(p.Code)), "", nil
+					return fmt.Sprintf("%s/%s/%s", base, seg, url.PathEscape(p.Code)), "", false, nil
 				}
 			}
 		}
-		return base, "", nil
+		return base, "", false, nil
 	default:
-		return "", "", bad("未知自动发布类型：" + item.Kind)
+		return "", "", false, bad("未知自动发布类型：" + item.Kind)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/site"
 	"github.com/yang0/handraw-client/internal/store"
 )
 
@@ -467,5 +468,31 @@ func TestAutoShareQueueLifecycleHistoryScanAndGuardrails(t *testing.T) {
 	}
 	if !foundClipped {
 		t.Fatalf("expected Chrome-clipped inspiration %q to be scheduled for auto-publish, items=%+v", clipOut.Item.ID, snapAfterClip.Items)
+	}
+}
+
+func TestAutoShareDuplicate409Skipped(t *testing.T) {
+	cases := []struct {
+		code       string
+		status     int
+		wantSkip   bool
+		wantSubstr string
+	}{
+		{code: "duplicate_source_url", status: 409, wantSkip: true, wantSubstr: "相同出处"},
+		{code: "duplicate_inspiration", status: 409, wantSkip: true, wantSubstr: "相同或高度相似"},
+		{code: "similar_content_blocked", status: 409, wantSkip: true, wantSubstr: "相同或高度相似"},
+		{code: "similar_content_warning", status: 409, wantSkip: true, wantSubstr: "相同或高度相似"},
+		{code: "already_published_as_work", status: 409, wantSkip: true, wantSubstr: "发布过"},
+		{code: "invalid_source_url", status: 400, wantSkip: false},
+		{code: "price_above_level_cap", status: 403, wantSkip: false},
+	}
+	for _, tc := range cases {
+		reason, ok := duplicateAutoShareSkipReason(&site.APIError{Status: tc.status, Code: tc.code, Message: "err"})
+		if ok != tc.wantSkip {
+			t.Errorf("code=%s status=%d: got skip=%v want %v", tc.code, tc.status, ok, tc.wantSkip)
+		}
+		if tc.wantSkip && tc.wantSubstr != "" && !strings.Contains(reason, tc.wantSubstr) {
+			t.Errorf("code=%s: got reason %q, want substring %q", tc.code, reason, tc.wantSubstr)
+		}
 	}
 }

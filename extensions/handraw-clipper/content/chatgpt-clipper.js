@@ -12,18 +12,53 @@
   const CHATTER_ONLY_RE = /^(好的|没问题|当然|已经为你生成|已为你生成|这是为你生成的|图像已生成|图片已生成|here('?s| is)|i('ve| have) created|sure|done|created the image)[，,。.!！:\s\w\u4e00-\u9fa5]{0,40}$/i;
   const PROMPT_HINT_RE = /(prompt|提示词|咒语|画风|构图|画面|色调|配色|光影|材质|风格|插画|信息图|海报|镜头|景深|手绘|watercolor|illustration|sketchnote|infographic|cinematic|lighting|composition|aspect ratio|--ar\b)/i;
 
+  function normalizeFileId(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const stripped = s.replace(/^(?:sediment|file-service):\/\//i, "").trim();
+    if (!stripped) return "";
+    // Raw 36-char UUID (e.g. oaiusercontent.com/files/<uuid>/raw) -> canonical sediment file_<32hex>
+    const uuidMatch = stripped.match(/^([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/i);
+    if (uuidMatch) {
+      return "file_" + (uuidMatch[1] + uuidMatch[2] + uuidMatch[3] + uuidMatch[4] + uuidMatch[5]).toLowerCase();
+    }
+    // Sediment file_<32hex> (with or without hyphens) -> lowercase canonical file_<32hex>
+    const fileUuid = stripped.match(/^file_([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})$/i);
+    if (fileUuid) {
+      return "file_" + (fileUuid[1] + fileUuid[2] + fileUuid[3] + fileUuid[4] + fileUuid[5]).toLowerCase();
+    }
+    // DALL-E blob filename img-XXXX.png -> img-XXXX
+    const imgMatch = stripped.match(/^(img-[a-zA-Z0-9_-]{6,})(?:\.[a-z0-9]+)?$/i);
+    if (imgMatch) {
+      return imgMatch[1];
+    }
+    return stripped;
+  }
+
+  function fileIdToUuid(fid) {
+    const m = String(fid || "").match(/^file_([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/i);
+    if (!m) return "";
+    return `${m[1]}-${m[2]}-${m[3]}-${m[4]}-${m[5]}`.toLowerCase();
+  }
+
   function extractFileIdFromUrl(rawUrl) {
     const s = String(rawUrl || "").trim();
     if (!s) return "";
     // Support sediment://file_... or file-service://file-...
     const ptr = s.match(/^(?:sediment|file-service):\/\/([a-zA-Z0-9_-]+)/i);
-    if (ptr) return ptr[1];
+    if (ptr) return normalizeFileId(ptr[1]);
     try {
       const u = new URL(s, location.href);
       const qid = u.searchParams.get("id") || u.searchParams.get("file_id") || "";
-      if (qid) return qid;
+      if (qid) return normalizeFileId(qid);
       const pm = u.pathname.match(/\/(file[_-][a-zA-Z0-9_-]+)/i);
-      if (pm) return pm[1];
+      if (pm) return normalizeFileId(pm[1]);
+      // OpenAI Sediment CDN URLs: https://sdmntpr*.oaiusercontent.com/files/<uuid>/raw?...
+      const um = u.pathname.match(/\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i);
+      if (um) return normalizeFileId(um[1]);
+      // DALL-E Azure blob URLs: .../img-XXXX.png?...
+      const im = u.pathname.match(/\/(img-[a-zA-Z0-9_-]{6,})(?:\.[a-z0-9]+)?(?:\/|$)/i);
+      if (im) return normalizeFileId(im[1]);
     } catch {}
     return "";
   }
@@ -38,7 +73,7 @@
     if (fid) return "file:" + fid;
     try {
       const u = new URL(s, location.href);
-      if (u.pathname.includes("/files/") || u.hostname.includes("oaiusercontent.com")) {
+      if (u.pathname.includes("/files/") || u.hostname.includes("oaiusercontent.com") || u.hostname.includes("blob.core.windows.net")) {
         // Strip volatile SAS signature params so refreshed/duplicate URLs dedup cleanly
         return u.origin + u.pathname;
       }
@@ -255,9 +290,20 @@
     return "";
   }
 
+  function filterTopLevelNodes(nodes) {
+    const out = [];
+    for (const node of nodes) {
+      if (!node) continue;
+      if (node.closest?.(`#${HOST_ID}`)) continue;
+      if (out.some((prev) => prev.contains(node))) continue;
+      out.push(node);
+    }
+    return out;
+  }
+
   function getTurnNodes(root) {
     // Match any element tag (article, section, div) used by ChatGPT across UI versions
-    const turnEls = Array.from(root.querySelectorAll('[data-testid^="conversation-turn-"]'));
+    const turnEls = filterTopLevelNodes(Array.from(root.querySelectorAll('[data-testid^="conversation-turn-"]')));
     if (turnEls.length) {
       return turnEls.map((turnEl) => {
         const roleEl = turnEl.querySelector("[data-message-author-role]");
@@ -274,7 +320,7 @@
         };
       });
     }
-    const dataTurns = Array.from(root.querySelectorAll('[data-turn="user"], [data-turn="assistant"]'));
+    const dataTurns = filterTopLevelNodes(Array.from(root.querySelectorAll('[data-turn="user"], [data-turn="assistant"]')));
     if (dataTurns.length) {
       return dataTurns.map((node) => ({
         el: node,
@@ -283,7 +329,7 @@
         role: String(node.getAttribute("data-turn") || "").toLowerCase(),
       }));
     }
-    const roleNodes = Array.from(root.querySelectorAll("[data-message-author-role]"));
+    const roleNodes = filterTopLevelNodes(Array.from(root.querySelectorAll("[data-message-author-role]")));
     return roleNodes.map((node) => ({
       el: node,
       contentEl: node,
@@ -334,6 +380,7 @@
     }
 
     const groups = [];
+    const seenDomImageKeys = new Set();
     let lastUserPrompt = "";
     let lastDetailedPrompt = "";
     let groupSeq = 0;
@@ -352,7 +399,13 @@
       }
 
       if (t.role === "assistant" || t.role === "tool" || !t.role) {
-        const images = extractDeduplicatedImages(t.contentEl);
+        const rawImages = extractDeduplicatedImages(t.contentEl);
+        const images = rawImages.filter((im) => {
+          const k = im.key || canonicalImageKey(im.url);
+          if (!k || seenDomImageKeys.has(k)) return false;
+          seenDomImageKeys.add(k);
+          return true;
+        });
         if (images.length > 0) {
           groupSeq++;
           let userPrompt = lastUserPrompt;
@@ -582,13 +635,25 @@
     return cleanText(texts.join("\n\n"));
   }
 
+  const NON_IMAGE_CONTENT_TYPE_RE = /^(?:audio|video|real_time_user_audio_video|code|text|execution_output)/i;
+
+  function isPartialOrIncompleteImageMsg(msg) {
+    const md = msg?.metadata;
+    if (!md || typeof md !== "object") return false;
+    if (md.partial_image === true || md.is_complete === false) return true;
+    const asyncSt = String(md.image_gen_async?.status || md.async_task_result?.status || "").toLowerCase();
+    if (asyncSt === "in_progress" || asyncSt === "pending" || asyncSt === "streaming") return true;
+    return false;
+  }
+
   function extractMessageImageParts(msg) {
+    if (isPartialOrIncompleteImageMsg(msg)) return [];
     const out = [];
     const seen = new Set();
     const addPointer = (ptr, promptHint = "", directUrl = "") => {
       const s = String(ptr || "").trim();
-      const fid = extractFileIdFromUrl(s) || extractFileIdFromUrl(directUrl);
-      if (!fid || seen.has(fid)) return;
+      const fid = extractFileIdFromUrl(s) || extractFileIdFromUrl(directUrl) || normalizeFileId(s);
+      if (!fid || !/^(?:file[_-]|img-)/i.test(fid) || seen.has(fid)) return;
       seen.add(fid);
       const isSediment = /^sediment:\/\//i.test(s) || /^file_[0-9a-f]/i.test(fid);
       const url = directUrl && /^https?:\/\//i.test(directUrl)
@@ -612,8 +677,10 @@
         continue;
       }
       if (!p || typeof p !== "object") continue;
+      if (p.metadata?.partial_image === true) continue;
+      if (typeof p.content_type === "string" && NON_IMAGE_CONTENT_TYPE_RE.test(p.content_type)) continue;
       const ptr = String(p.asset_pointer || p.image_url || p.url || "").trim();
-      const fid = extractFileIdFromUrl(ptr) || String(p.file_id || "").trim();
+      const fid = extractFileIdFromUrl(ptr) || normalizeFileId(p.file_id || "");
       const metaPrompt =
         p.metadata?.dalle?.prompt ||
         p.metadata?.image_gen?.prompt ||
@@ -639,6 +706,8 @@
         return;
       }
       if (typeof obj === "object") {
+        if (obj.partial_image === true) return;
+        if (typeof obj.content_type === "string" && NON_IMAGE_CONTENT_TYPE_RE.test(obj.content_type)) return;
         if (typeof obj.asset_pointer === "string") {
           const mp = obj.metadata?.dalle?.prompt || obj.metadata?.image_gen?.prompt || obj.metadata?.prompt || obj.prompt || "";
           addPointer(obj.asset_pointer, mp, typeof obj.url === "string" ? obj.url : "");
@@ -655,10 +724,11 @@
   function parseConversationMapping(data) {
     const mapping = data?.mapping;
     if (!mapping || typeof mapping !== "object") {
-      return { byFileId: new Map(), orderedGroups: [] };
+      return { byFileId: new Map(), orderedGroups: [], promptTurns: [] };
     }
 
-    // 1. Walk active branch from current_node -> root, then reverse chronologically
+    // Walk ONLY the active conversation branch (current_node -> root, reversed chronologically)
+    // so discarded/regenerated sibling branches never create ghost duplicate cards (#225).
     const orderedIds = [];
     const visited = new Set();
     let cur = data.current_node;
@@ -669,21 +739,26 @@
     }
     orderedIds.reverse();
 
-    // 2. Append any unvisited nodes (e.g. regenerated image branches) sorted by create_time
-    const rest = Object.keys(mapping)
-      .filter((id) => !visited.has(id))
-      .sort((a, b) => Number(mapping[a]?.message?.create_time || 0) - Number(mapping[b]?.message?.create_time || 0));
-    const allIds = [...orderedIds, ...rest];
+    // Only if current_node is missing/unlinked, fall back to chronological node order.
+    const activeIds = orderedIds.length
+      ? orderedIds
+      : Object.keys(mapping).sort(
+          (a, b) => Number(mapping[a]?.message?.create_time || 0) - Number(mapping[b]?.message?.create_time || 0)
+        );
 
     const byFileId = new Map();
+    const seenFileIds = new Set();
     const orderedGroups = [];
+    const groupIndexByCallKey = new Map();
     const promptTurns = [];
+    let curUserTurnId = "root";
+    let curToolCallSeq = 0;
     let curUserPrompt = "";
     let lastDetailedUser = "";
     let curGenPrompt = "";
     let curTitle = cleanText(data.title || "");
 
-    for (const nodeId of allIds) {
+    for (const nodeId of activeIds) {
       const msg = mapping[nodeId]?.message;
       if (!msg) continue;
       const role = String(msg.author?.role || "").toLowerCase();
@@ -691,6 +766,8 @@
       const authorName = String(msg.author?.name || "").toLowerCase();
 
       if (role === "user") {
+        curUserTurnId = nodeId;
+        curToolCallSeq = 0;
         const txt = extractMessageTextParts(msg);
         if (txt) {
           curUserPrompt = txt;
@@ -712,6 +789,7 @@
         msg.content?.content_type === "code";
 
       if (role === "assistant" && isImageToolCall) {
+        curToolCallSeq++;
         const raw = extractMessageTextParts(msg);
         const extracted = extractPromptFromToolString(raw);
         if (extracted) {
@@ -729,23 +807,46 @@
         curGenPrompt = metaPrompt;
       }
 
-      const imgParts = extractMessageImageParts(msg);
+      const imgParts = extractMessageImageParts(msg).filter((ip) => {
+        if (!ip.fileId || seenFileIds.has(ip.fileId)) return false;
+        seenFileIds.add(ip.fileId);
+        return true;
+      });
       if (imgParts.length > 0) {
         const effectiveUser = (isShortFollowup(curUserPrompt) && lastDetailedUser) ? lastDetailedUser : curUserPrompt;
+        const genPrompt = imgParts.find((x) => x.prompt)?.prompt || curGenPrompt;
+        const callKey = `${curUserTurnId}#${curToolCallSeq}`;
         const entry = {
+          userTurnId: curUserTurnId,
+          callKey,
           fileIds: imgParts.map((x) => x.fileId),
           images: imgParts,
           userPrompt: effectiveUser,
-          genPrompt: imgParts.find((x) => x.prompt)?.prompt || curGenPrompt,
+          genPrompt,
           title: curTitle,
         };
-        orderedGroups.push(entry);
         for (const ip of imgParts) {
           byFileId.set(ip.fileId, {
             userPrompt: effectiveUser,
             genPrompt: ip.prompt || curGenPrompt,
             title: curTitle,
           });
+        }
+        // Multiple image nodes under the exact same (userTurnId, toolCallSeq) represent
+        // progressive/streaming frames or tool+assistant echoes of ONE generation; keep the final one (#225).
+        if (groupIndexByCallKey.has(callKey)) {
+          const prevIdx = groupIndexByCallKey.get(callKey);
+          const prevEntry = orderedGroups[prevIdx];
+          if (imgParts.length >= (prevEntry?.images?.length || 0)) {
+            orderedGroups[prevIdx] = {
+              ...entry,
+              userPrompt: entry.userPrompt || prevEntry?.userPrompt || "",
+              genPrompt: entry.genPrompt || prevEntry?.genPrompt || "",
+            };
+          }
+        } else {
+          groupIndexByCallKey.set(callKey, orderedGroups.length);
+          orderedGroups.push(entry);
         }
       } else if (role === "assistant" && (!recipient || recipient === "all")) {
         const prose = extractMessageTextParts(msg);
@@ -767,67 +868,159 @@
     return m ? m[1] : "";
   }
 
-  function applyEnrichedPrompts(groups, apiData) {
+  function normalizePromptForMatch(text) {
+    return cleanText(text)
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  function promptsMatchForDedup(group, entry) {
+    const gTexts = [group.prompt, group.userPrompt, group.assistantPrompt]
+      .map(normalizePromptForMatch)
+      .filter((s) => s.length >= 8);
+    const eTexts = [entry.userPrompt, entry.genPrompt]
+      .map(normalizePromptForMatch)
+      .filter((s) => s.length >= 8);
+    if (!gTexts.length || !eTexts.length) return false;
+    for (const gt of gTexts) {
+      for (const et of eTexts) {
+        if (gt === et) return true;
+        if (gt.length >= 24 && et.length >= 24 && (gt.includes(et) || et.includes(gt))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function applySingleMatchToGroup(g, match) {
+    const nextUser = cleanText(match.userPrompt || "");
+    const nextGen = cleanText(match.genPrompt || "");
+    let changed = false;
+
+    if (nextUser && (!g.userPrompt || nextUser.length > g.userPrompt.length)) {
+      g.userPrompt = nextUser;
+      changed = true;
+    }
+    if (nextGen && (!g.assistantPrompt || nextGen.length > g.assistantPrompt.length)) {
+      g.assistantPrompt = nextGen;
+      changed = true;
+    }
+    if (match.conversationUrl && (!g.sourceUrl || g.sourceUrl === location.href)) {
+      g.sourceUrl = match.conversationUrl;
+    }
+
+    // Backfill normalized fileIds from matched API entry onto DOM images (e.g. blob:/CDN URLs)
+    if (Array.isArray(match.images) && match.images.length === (g.images || []).length) {
+      g.images.forEach((im, idx) => {
+        const apiFid = normalizeFileId(match.images[idx]?.fileId || "");
+        if (apiFid && !im.fileId) {
+          im.fileId = apiFid;
+        }
+      });
+    }
+
+    if (changed && !g.userEdited) {
+      if (!cleanText(g.prompt)) {
+        if (g.assistantPrompt && (!g.userPrompt || g.assistantPrompt.length > g.userPrompt.length * 1.4)) {
+          g.promptMode = "assistant";
+          g.prompt = g.assistantPrompt;
+        } else if (g.userPrompt) {
+          g.promptMode = "user";
+          g.prompt = g.userPrompt;
+        } else if (g.assistantPrompt) {
+          g.promptMode = "assistant";
+          g.prompt = g.assistantPrompt;
+        }
+      } else if (g.promptMode === "user" && g.userPrompt && g.userPrompt.length > g.prompt.length) {
+        g.prompt = g.userPrompt;
+      } else if (g.promptMode === "assistant" && g.assistantPrompt && g.assistantPrompt.length > g.prompt.length) {
+        g.prompt = g.assistantPrompt;
+      }
+      if (!g.titleEdited && cleanText(g.prompt)) {
+        g.title = deriveTitle(g.prompt, g.title);
+      }
+      return true;
+    }
+    return changed;
+  }
+
+  function applyEnrichedPrompts(groups, apiData, matchedApiEntries = null) {
     if (!apiData) return 0;
     const byFileId = apiData.byFileId || new Map();
     const orderedGroups = apiData.orderedGroups || [];
+    const usedEntries = matchedApiEntries instanceof Set ? matchedApiEntries : new Set();
+    const domImgGroups = groups.filter((g) => g.kind === "image_group");
+    const paired = new Map();
+
+    // Pass 1: exact normalized fileId / canonical image key match against orderedGroups
+    if (orderedGroups.length > 0) {
+      for (const g of domImgGroups) {
+        const gFids = new Set();
+        const gKeys = new Set();
+        for (const im of g.images || []) {
+          const fid = normalizeFileId(im.fileId || extractFileIdFromUrl(im.url));
+          if (fid) gFids.add(fid);
+          const k = canonicalImageKey(im.url);
+          if (k) gKeys.add(k);
+        }
+        const hits = orderedGroups.filter((entry) => {
+          if (usedEntries.has(entry)) return false;
+          return (entry.images || []).some((ip) => {
+            const efid = normalizeFileId(ip.fileId || extractFileIdFromUrl(ip.url));
+            if (efid && gFids.has(efid)) return true;
+            const ek = ip.url ? canonicalImageKey(ip.url) : "";
+            return Boolean(ek && gKeys.has(ek));
+          });
+        });
+        if (hits.length > 0) {
+          hits.forEach((h) => usedEntries.add(h));
+          paired.set(g, hits[0]);
+        }
+      }
+
+      // Pass 2: match remaining DOM groups by normalized prompt (handles blob:/opaque CDN URLs)
+      for (const g of domImgGroups) {
+        if (paired.has(g)) continue;
+        const hit = orderedGroups.find((entry) => !usedEntries.has(entry) && promptsMatchForDedup(g, entry));
+        if (hit) {
+          usedEntries.add(hit);
+          paired.set(g, hit);
+        }
+      }
+
+      // Pass 3: positional alignment for remaining unmatched DOM groups with empty/short prompts
+      const unmatchedDom = domImgGroups.filter((g) => !paired.has(g));
+      const unmatchedApi = orderedGroups.filter((e) => !usedEntries.has(e));
+      if (unmatchedDom.length > 0 && unmatchedApi.length > 0) {
+        // When DOM virtualized older turns, visible turns correspond to the tail of API turns.
+        const startOffset = unmatchedApi.length > unmatchedDom.length
+          ? unmatchedApi.length - unmatchedDom.length
+          : 0;
+        for (let i = 0; i < unmatchedDom.length && startOffset + i < unmatchedApi.length; i++) {
+          const g = unmatchedDom[i];
+          const entry = unmatchedApi[startOffset + i];
+          usedEntries.add(entry);
+          paired.set(g, entry);
+        }
+      }
+    }
+
     let updated = 0;
-    let imgGroupIdx = 0;
-
-    for (const g of groups) {
-      if (g.kind !== "image_group") continue;
-      let match = null;
-      for (const im of g.images) {
-        const fid = im.fileId || extractFileIdFromUrl(im.url);
-        if (fid && byFileId.has(fid)) {
-          match = byFileId.get(fid);
-          break;
-        }
-      }
-      if (!match && orderedGroups[imgGroupIdx]) {
-        match = orderedGroups[imgGroupIdx];
-      }
-      imgGroupIdx++;
-      if (!match) continue;
-
-      const nextUser = cleanText(match.userPrompt || "");
-      const nextGen = cleanText(match.genPrompt || "");
-      let changed = false;
-
-      if (nextUser && (!g.userPrompt || nextUser.length > g.userPrompt.length)) {
-        g.userPrompt = nextUser;
-        changed = true;
-      }
-      if (nextGen && (!g.assistantPrompt || nextGen.length > g.assistantPrompt.length)) {
-        g.assistantPrompt = nextGen;
-        changed = true;
-      }
-      if (match.conversationUrl && (!g.sourceUrl || g.sourceUrl === location.href)) {
-        g.sourceUrl = match.conversationUrl;
-      }
-
-      if (changed && !g.userEdited) {
-        if (!cleanText(g.prompt)) {
-          if (g.assistantPrompt && (!g.userPrompt || g.assistantPrompt.length > g.userPrompt.length * 1.4)) {
-            g.promptMode = "assistant";
-            g.prompt = g.assistantPrompt;
-          } else if (g.userPrompt) {
-            g.promptMode = "user";
-            g.prompt = g.userPrompt;
-          } else if (g.assistantPrompt) {
-            g.promptMode = "assistant";
-            g.prompt = g.assistantPrompt;
+    for (const g of domImgGroups) {
+      let match = paired.get(g) || null;
+      if (!match && byFileId.size > 0) {
+        for (const im of g.images || []) {
+          const fid = normalizeFileId(im.fileId || extractFileIdFromUrl(im.url));
+          if (fid && byFileId.has(fid)) {
+            match = byFileId.get(fid);
+            break;
           }
-        } else if (g.promptMode === "user" && g.userPrompt && g.userPrompt.length > g.prompt.length) {
-          g.prompt = g.userPrompt;
-        } else if (g.promptMode === "assistant" && g.assistantPrompt && g.assistantPrompt.length > g.prompt.length) {
-          g.prompt = g.assistantPrompt;
         }
-        if (!g.titleEdited && cleanText(g.prompt)) {
-          g.title = deriveTitle(g.prompt, g.title);
-        }
-        updated++;
-      } else if (changed) {
+      }
+      if (!match) continue;
+      if (applySingleMatchToGroup(g, match)) {
         updated++;
       }
     }
@@ -846,8 +1039,9 @@
   }
 
   function findLiveDomImageByFileId(fileId) {
-    const fid = String(fileId || "").trim();
+    const fid = normalizeFileId(fileId);
     if (!fid) return null;
+    const uuid = fileIdToUuid(fid);
     const imgs = Array.from(document.querySelectorAll("img"));
     let best = null;
     let bestScore = -1;
@@ -855,7 +1049,9 @@
       if (img.closest(`#${HOST_ID}`)) continue;
       const src = String(img.currentSrc || img.getAttribute("src") || "").trim();
       if (!src) continue;
-      if (extractFileIdFromUrl(src) !== fid && !src.includes(fid)) continue;
+      const srcFid = extractFileIdFromUrl(src);
+      const hit = srcFid === fid || src.includes(fid) || (uuid && src.toLowerCase().includes(uuid));
+      if (!hit) continue;
       const blur = isLikelyBlurOrHiddenLayer(img);
       const nw = Number(img.naturalWidth || 0);
       const nh = Number(img.naturalHeight || 0);
@@ -903,30 +1099,51 @@
     return { url: "", el: null, width: 0, height: 0 };
   }
 
-  async function synthesizeMissingApiGroups(groups, orderedGroups, session, sourceUrl) {
+  async function synthesizeMissingApiGroups(groups, orderedGroups, session, sourceUrl, matchedApiEntries = null) {
     if (!orderedGroups || !orderedGroups.length) return 0;
     const existingFileIds = new Set();
+    const existingImageKeys = new Set();
     for (const g of groups) {
       for (const im of g.images || []) {
-        const fid = im.fileId || extractFileIdFromUrl(im.url);
+        const fid = normalizeFileId(im.fileId || extractFileIdFromUrl(im.url));
         if (fid) existingFileIds.add(fid);
+        const k = canonicalImageKey(im.url);
+        if (k) existingImageKeys.add(k);
       }
     }
 
     let added = 0;
     let seq = groups.length;
     for (const entry of orderedGroups) {
-      const missingParts = (entry.images || []).filter((ip) => ip.fileId && !existingFileIds.has(ip.fileId));
+      // Skip API entries already paired with an existing DOM group (#225)
+      if (matchedApiEntries && matchedApiEntries.has(entry)) continue;
+
+      const missingParts = (entry.images || []).filter((ip) => {
+        const fid = normalizeFileId(ip.fileId || extractFileIdFromUrl(ip.url));
+        if (!fid || existingFileIds.has(fid)) return false;
+        const ipKey = ip.url ? canonicalImageKey(ip.url) : "";
+        if (ipKey && existingImageKeys.has(ipKey)) return false;
+        return true;
+      });
       if (!missingParts.length) continue;
 
       const resolvedImages = [];
       for (const ip of missingParts) {
+        const fid = normalizeFileId(ip.fileId || extractFileIdFromUrl(ip.url));
         const resolved = await resolveApiImageUrl(ip, session);
         if (!resolved || !resolved.url) continue;
-        existingFileIds.add(ip.fileId);
+        const resolvedFid = extractFileIdFromUrl(resolved.url);
+        const resolvedKey = canonicalImageKey(resolved.url);
+        // Double-check after resolving download_url so CDN URL duplicates never slip through
+        if ((fid && existingFileIds.has(fid)) || (resolvedFid && existingFileIds.has(resolvedFid)) || (resolvedKey && existingImageKeys.has(resolvedKey))) {
+          continue;
+        }
+        if (fid) existingFileIds.add(fid);
+        if (resolvedFid) existingFileIds.add(resolvedFid);
+        if (resolvedKey) existingImageKeys.add(resolvedKey);
         resolvedImages.push({
-          key: "file:" + ip.fileId,
-          fileId: ip.fileId,
+          key: resolvedKey || ("file:" + fid),
+          fileId: fid || resolvedFid,
           url: resolved.url,
           alt: ip.prompt || "",
           width: resolved.width || 0,
@@ -970,6 +1187,50 @@
     return added;
   }
 
+  function dedupeGroups(groups) {
+    if (!Array.isArray(groups) || groups.length === 0) return 0;
+    const seenFids = new Set();
+    const seenKeys = new Set();
+    const kept = [];
+    let removed = 0;
+
+    for (const g of groups) {
+      if (g.kind !== "image_group") {
+        kept.push(g);
+        continue;
+      }
+      const uniqueImgs = [];
+      for (const im of g.images || []) {
+        const fid = normalizeFileId(im.fileId || extractFileIdFromUrl(im.url));
+        const key = canonicalImageKey(im.url) || (fid ? "file:" + fid : "");
+        if ((fid && seenFids.has(fid)) || (key && seenKeys.has(key))) {
+          continue;
+        }
+        if (fid) {
+          im.fileId = fid;
+          seenFids.add(fid);
+        }
+        if (key) {
+          im.key = key;
+          seenKeys.add(key);
+        }
+        uniqueImgs.push(im);
+      }
+      if (uniqueImgs.length === 0) {
+        removed++;
+        continue;
+      }
+      g.images = uniqueImgs;
+      kept.push(g);
+    }
+
+    if (removed > 0) {
+      groups.length = 0;
+      groups.push(...kept);
+    }
+    return removed;
+  }
+
   async function enrichGroupsFromChatGPTAPI(groups, seqToken) {
     const convId = extractConversationIdFromUrl(location.href);
     const isLibraryPath = /\/(?:library|images)(?:\/|$|\?)/i.test(location.pathname || "");
@@ -990,8 +1251,9 @@
         return;
       }
       const parsed = parseConversationMapping(convData);
-      const changed = applyEnrichedPrompts(groups, parsed);
-      let added = await synthesizeMissingApiGroups(groups, parsed.orderedGroups, session, location.href);
+      const matchedApiEntries = new Set();
+      const changed = applyEnrichedPrompts(groups, parsed, matchedApiEntries);
+      let added = await synthesizeMissingApiGroups(groups, parsed.orderedGroups, session, location.href, matchedApiEntries);
       if (seqToken !== enrichSeq) return;
       if (groups.length === 0 && parsed.promptTurns && parsed.promptTurns.length > 0) {
         parsed.promptTurns.forEach((pt, idx) => {
@@ -1014,8 +1276,9 @@
           added++;
         });
       }
+      const deduped = dedupeGroups(groups);
       state.lastDiag = `conv=${convId.slice(0, 8)}, apiImgs=${parsed.orderedGroups.length}, domTurns=${getTurnNodes(document).length}`;
-      if (changed > 0 || added > 0) {
+      if (changed > 0 || added > 0 || deduped > 0) {
         updateHeaderStats();
         updateFilterButtons();
         renderGroupList();
@@ -1053,14 +1316,14 @@
     const convIdsToFetch = new Set();
     const visibleFileIds = new Set();
     groups.forEach((g) => g.images.forEach((im) => {
-      const fid = im.fileId || extractFileIdFromUrl(im.url);
+      const fid = normalizeFileId(im.fileId || extractFileIdFromUrl(im.url));
       if (fid) visibleFileIds.add(fid);
     }));
 
     const apiSyntheticEntries = [];
     for (const it of libItems) {
       const urlFid = extractFileIdFromUrl(it.url || it.image_url || it.asset_pointer || "");
-      const rawFid = String(it.file_id || it.id || "").trim();
+      const rawFid = normalizeFileId(it.file_id || it.id || "");
       const fid = urlFid || rawFid;
       if (!fid) continue;
       const prompt = cleanText(it.prompt || it.caption || it.description || it.metadata?.prompt || "");
@@ -1095,6 +1358,7 @@
 
     // Apply immediate library metadata first
     let changed = applyEnrichedPrompts(groups, { byFileId, orderedGroups: [] });
+    dedupeGroups(groups);
     if ((changed > 0 || addedFromLib > 0) && seqToken === enrichSeq) {
       updateHeaderStats();
       updateFilterButtons();
@@ -2560,6 +2824,10 @@
     openBatchPicker,
     closeBatchPicker,
     canonicalImageKey,
+    extractFileIdFromUrl,
+    normalizeFileId,
+    parseConversationMapping,
+    dedupeGroups,
     getState: () => state,
   };
 

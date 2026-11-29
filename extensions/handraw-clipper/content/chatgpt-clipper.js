@@ -71,7 +71,7 @@
     if (AVATAR_ALT_RE.test(alt)) return false;
     if (img.closest('[data-testid*="profile"], [data-testid*="avatar"], header, nav')) return false;
 
-    const isKnownCgptAsset = /\/backend-api\/estuary\/content|oaiusercontent\.com|videos\.openai\.com|dalleprodsec\.blob\.core\.windows\.net/i.test(src) || src.startsWith("blob:") || src.startsWith("data:image/");
+    const isKnownCgptAsset = /\/backend-api\/(?:estuary|files)\/|oaiusercontent\.com|videos\.openai\.com|blob\.core\.windows\.net/i.test(src) || src.startsWith("blob:") || src.startsWith("data:image/");
     const nw = Number(img.naturalWidth || 0);
     const nh = Number(img.naturalHeight || 0);
     const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
@@ -446,6 +446,26 @@
       }
     }
 
+    // If walking turn containers missed generated images rendered in a sibling/portal/canvas container,
+    // fall back to scanning <main> for any generated images and pair them with the latest prompt.
+    if (!groups.some((g) => g.kind === "image_group")) {
+      const gridFallback = scanLibraryGrid(root);
+      if (gridFallback.length > 0) {
+        const fallbackPrompt = lastDetailedPrompt || lastUserPrompt;
+        gridFallback.forEach((g) => {
+          if (!g.userPrompt && fallbackPrompt) {
+            g.userPrompt = fallbackPrompt;
+            if (!g.prompt) {
+              g.promptMode = "user";
+              g.prompt = fallbackPrompt;
+              g.title = deriveTitle(fallbackPrompt, g.title);
+            }
+          }
+        });
+        groups.unshift(...gridFallback);
+      }
+    }
+
     // If the conversation contains ONLY text prompts (zero images), check them by default
     const hasImageGroups = groups.some((g) => g.kind === "image_group");
     if (!hasImageGroups) {
@@ -458,36 +478,46 @@
 
   // ---------- In-Page ChatGPT Session API Enrichment (#221) ----------
   // Reads the logged-in user's own conversation / library JSON from ChatGPT so
-  // prompts are ALWAYS captured even when ChatGPT's DOM hides `image_gen` tool
-  // prompts, changes turn tags, or displays `/library` / `/images` grids.
+  // images & prompts are ALWAYS captured even after SPA navigation from empty `/`,
+  // DOM virtualization, changed turn tags, hidden `image_gen` prompts, or `/library`.
 
-  let cachedAccessToken = "";
-  let cachedTokenAt = 0;
+  let cachedSession = { token: "", accountId: "", at: 0 };
 
-  async function getChatGPTAccessToken() {
-    if (cachedAccessToken && Date.now() - cachedTokenAt < 5 * 60 * 1000) {
-      return cachedAccessToken;
-    }
+  function readCookieValue(name) {
     try {
-      const resp = await fetch("/api/auth/session", { credentials: "include", cache: "no-store" });
-      if (!resp.ok) return "";
-      const data = await resp.json();
-      const tok = String(data?.accessToken || "").trim();
-      if (tok) {
-        cachedAccessToken = tok;
-        cachedTokenAt = Date.now();
-      }
-      return tok;
+      const m = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+      return m ? decodeURIComponent(m[1]).trim() : "";
     } catch {
       return "";
     }
   }
 
-  async function fetchChatGPTJson(path, token) {
+  async function getChatGPTSession() {
+    if (cachedSession.token && Date.now() - cachedSession.at < 5 * 60 * 1000) {
+      return cachedSession;
+    }
+    const cookieAcct = readCookieValue("_account");
+    try {
+      const resp = await fetch("/api/auth/session", { credentials: "include", cache: "no-store" });
+      if (!resp.ok) return { token: "", accountId: cookieAcct, at: 0 };
+      const data = await resp.json();
+      const token = String(data?.accessToken || "").trim();
+      const accountId = String(data?.account?.id || cookieAcct || "").trim();
+      if (token) {
+        cachedSession = { token, accountId, at: Date.now() };
+      }
+      return { token, accountId, at: Date.now() };
+    } catch {
+      return { token: "", accountId: cookieAcct, at: 0 };
+    }
+  }
+
+  async function fetchChatGPTJson(path, session) {
     const headers = { Accept: "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
+    if (session?.token) headers.Authorization = `Bearer ${session.token}`;
+    if (session?.accountId) headers["ChatGPT-Account-Id"] = session.accountId;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 10000);
+    const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
       const resp = await fetch(path, {
         method: "GET",
@@ -495,7 +525,7 @@
         headers,
         signal: ctrl.signal,
       });
-      if (!resp.ok) return null;
+      if (!resp.ok) return { __httpStatus: resp.status };
       return await resp.json();
     } catch {
       return null;
@@ -554,21 +584,70 @@
 
   function extractMessageImageParts(msg) {
     const out = [];
+    const seen = new Set();
+    const addPointer = (ptr, promptHint = "", directUrl = "") => {
+      const s = String(ptr || "").trim();
+      const fid = extractFileIdFromUrl(s) || extractFileIdFromUrl(directUrl);
+      if (!fid || seen.has(fid)) return;
+      seen.add(fid);
+      const isSediment = /^sediment:\/\//i.test(s) || /^file_[0-9a-f]/i.test(fid);
+      const url = directUrl && /^https?:\/\//i.test(directUrl)
+        ? directUrl
+        : (isSediment ? `${location.origin}/backend-api/estuary/content?id=${encodeURIComponent(fid)}` : "");
+      out.push({
+        fileId: fid,
+        pointer: s,
+        isSediment,
+        url,
+        prompt: cleanText(promptHint || ""),
+      });
+    };
+
     const content = msg?.content;
     const parts = Array.isArray(content?.parts) ? content.parts : [];
     for (const p of parts) {
+      if (typeof p === "string") {
+        const matches = p.match(/(?:sediment|file-service):\/\/[a-zA-Z0-9_-]+/gi) || [];
+        for (const m of matches) addPointer(m);
+        continue;
+      }
       if (!p || typeof p !== "object") continue;
       const ptr = String(p.asset_pointer || p.image_url || p.url || "").trim();
       const fid = extractFileIdFromUrl(ptr) || String(p.file_id || "").trim();
-      if (!fid) continue;
-      const metaPrompt = cleanText(
+      const metaPrompt =
         p.metadata?.dalle?.prompt ||
         p.metadata?.image_gen?.prompt ||
         p.metadata?.generation?.prompt ||
         p.metadata?.prompt ||
-        ""
-      );
-      out.push({ fileId: fid, prompt: metaPrompt });
+        "";
+      if (fid) {
+        addPointer(ptr || fid, metaPrompt, typeof p.url === "string" ? p.url : "");
+      }
+    }
+
+    // Recursively scan metadata/async_task_result for sediment:// or file-service:// pointers
+    // used by newer gpt-image-1 / gpt-image-2 turns when parts is empty or nested.
+    const walk = (obj, depth) => {
+      if (!obj || depth > 5) return;
+      if (typeof obj === "string") {
+        const matches = obj.match(/(?:sediment|file-service):\/\/[a-zA-Z0-9_-]+/gi) || [];
+        for (const m of matches) addPointer(m);
+        return;
+      }
+      if (Array.isArray(obj)) {
+        for (const item of obj) walk(item, depth + 1);
+        return;
+      }
+      if (typeof obj === "object") {
+        if (typeof obj.asset_pointer === "string") {
+          const mp = obj.metadata?.dalle?.prompt || obj.metadata?.image_gen?.prompt || obj.metadata?.prompt || obj.prompt || "";
+          addPointer(obj.asset_pointer, mp, typeof obj.url === "string" ? obj.url : "");
+        }
+        for (const val of Object.values(obj)) walk(val, depth + 1);
+      }
+    };
+    if (out.length === 0) {
+      walk(msg?.metadata, 0);
     }
     return out;
   }
@@ -598,6 +677,7 @@
 
     const byFileId = new Map();
     const orderedGroups = [];
+    const promptTurns = [];
     let curUserPrompt = "";
     let lastDetailedUser = "";
     let curGenPrompt = "";
@@ -654,6 +734,7 @@
         const effectiveUser = (isShortFollowup(curUserPrompt) && lastDetailedUser) ? lastDetailedUser : curUserPrompt;
         const entry = {
           fileIds: imgParts.map((x) => x.fileId),
+          images: imgParts,
           userPrompt: effectiveUser,
           genPrompt: imgParts.find((x) => x.prompt)?.prompt || curGenPrompt,
           title: curTitle,
@@ -666,10 +747,19 @@
             title: curTitle,
           });
         }
+      } else if (role === "assistant" && (!recipient || recipient === "all")) {
+        const prose = extractMessageTextParts(msg);
+        if (prose.length >= 40 && !CHATTER_ONLY_RE.test(prose)) {
+          promptTurns.push({
+            userPrompt: curUserPrompt,
+            assistantPrompt: prose,
+            title: curTitle,
+          });
+        }
       }
     }
 
-    return { byFileId, orderedGroups };
+    return { byFileId, orderedGroups, promptTurns };
   }
 
   function extractConversationIdFromUrl(url) {
@@ -744,20 +834,136 @@
     return updated;
   }
 
-  async function enrichGroupsFromChatGPTAPI(groups, seqToken) {
-    const hasImgGroups = groups.some((g) => g.kind === "image_group");
-    if (!hasImgGroups) return;
+  async function resolveApiImageUrl(ip, session) {
+    if (ip.url && /^https?:\/\//i.test(ip.url)) return ip.url;
+    if (ip.isSediment && ip.fileId) {
+      return `${location.origin}/backend-api/estuary/content?id=${encodeURIComponent(ip.fileId)}`;
+    }
+    if (ip.fileId) {
+      const dl = await fetchChatGPTJson(`/backend-api/files/${encodeURIComponent(ip.fileId)}/download`, session);
+      if (dl && typeof dl.download_url === "string" && /^https?:\/\//i.test(dl.download_url)) {
+        return dl.download_url;
+      }
+      return `${location.origin}/backend-api/estuary/content?id=${encodeURIComponent(ip.fileId)}`;
+    }
+    return "";
+  }
 
-    const token = await getChatGPTAccessToken();
+  async function synthesizeMissingApiGroups(groups, orderedGroups, session, sourceUrl) {
+    if (!orderedGroups || !orderedGroups.length) return 0;
+    const existingFileIds = new Set();
+    for (const g of groups) {
+      for (const im of g.images || []) {
+        const fid = im.fileId || extractFileIdFromUrl(im.url);
+        if (fid) existingFileIds.add(fid);
+      }
+    }
+
+    let added = 0;
+    let seq = groups.length;
+    for (const entry of orderedGroups) {
+      const missingParts = (entry.images || []).filter((ip) => ip.fileId && !existingFileIds.has(ip.fileId));
+      if (!missingParts.length) continue;
+
+      const resolvedImages = [];
+      for (const ip of missingParts) {
+        const url = await resolveApiImageUrl(ip, session);
+        if (!url) continue;
+        existingFileIds.add(ip.fileId);
+        resolvedImages.push({
+          key: "file:" + ip.fileId,
+          fileId: ip.fileId,
+          url,
+          alt: ip.prompt || "",
+          width: 0,
+          height: 0,
+          el: null,
+          checked: true,
+        });
+      }
+      if (!resolvedImages.length) continue;
+
+      seq++;
+      const userPrompt = cleanText(entry.userPrompt || "");
+      const assistantPrompt = cleanText(entry.genPrompt || "");
+      let promptMode = "user";
+      let prompt = userPrompt;
+      if (!userPrompt && assistantPrompt) {
+        promptMode = "assistant";
+        prompt = assistantPrompt;
+      } else if (userPrompt && assistantPrompt && assistantPrompt.length > userPrompt.length * 1.4) {
+        promptMode = "assistant";
+        prompt = assistantPrompt;
+      }
+      groups.push({
+        id: `cgpt-api-${seq}`,
+        kind: "image_group",
+        turnIndex: seq,
+        turnEl: null,
+        title: deriveTitle(prompt, entry.title || `ChatGPT 灵感组 #${seq}`),
+        userPrompt,
+        assistantPrompt,
+        promptMode,
+        prompt,
+        images: resolvedImages,
+        sourceUrl: sourceUrl || location.href,
+        checked: true,
+        status: "idle",
+        statusText: "",
+      });
+      added++;
+    }
+    return added;
+  }
+
+  async function enrichGroupsFromChatGPTAPI(groups, seqToken) {
     const convId = extractConversationIdFromUrl(location.href);
+    const isLibraryPath = /\/(?:library|images)(?:\/|$|\?)/i.test(location.pathname || "");
+    const hasImgGroups = groups.some((g) => g.kind === "image_group");
+    if (!convId && !isLibraryPath && !hasImgGroups) {
+      state.lastDiag = `turns=${getTurnNodes(document).length}, imgs=${document.querySelectorAll("main img").length}, url=${location.pathname}`;
+      return;
+    }
+
+    const session = await getChatGPTSession();
+    if (seqToken !== enrichSeq) return;
 
     if (convId) {
-      const convData = await fetchChatGPTJson(`/backend-api/conversation/${encodeURIComponent(convId)}`, token);
-      if (seqToken !== enrichSeq || !convData) return;
+      const convData = await fetchChatGPTJson(`/backend-api/conversation/${encodeURIComponent(convId)}`, session);
+      if (seqToken !== enrichSeq) return;
+      if (!convData || convData.__httpStatus) {
+        state.lastDiag = `conv=${convId.slice(0, 8)}, api=${convData?.__httpStatus || "err"}, turns=${getTurnNodes(document).length}, imgs=${document.querySelectorAll("main img").length}`;
+        return;
+      }
       const parsed = parseConversationMapping(convData);
       const changed = applyEnrichedPrompts(groups, parsed);
-      if (changed > 0) {
+      let added = await synthesizeMissingApiGroups(groups, parsed.orderedGroups, session, location.href);
+      if (seqToken !== enrichSeq) return;
+      if (groups.length === 0 && parsed.promptTurns && parsed.promptTurns.length > 0) {
+        parsed.promptTurns.forEach((pt, idx) => {
+          groups.push({
+            id: `cgpt-apip-${idx + 1}`,
+            kind: "prompt_only",
+            turnIndex: idx + 1,
+            turnEl: null,
+            title: deriveTitle(pt.assistantPrompt, pt.title || `提示词灵感 #${idx + 1}`),
+            userPrompt: pt.userPrompt || "",
+            assistantPrompt: pt.assistantPrompt,
+            promptMode: "assistant",
+            prompt: pt.assistantPrompt,
+            images: [],
+            sourceUrl: location.href,
+            checked: true,
+            status: "idle",
+            statusText: "",
+          });
+          added++;
+        });
+      }
+      state.lastDiag = `conv=${convId.slice(0, 8)}, apiImgs=${parsed.orderedGroups.length}, domTurns=${getTurnNodes(document).length}`;
+      if (changed > 0 || added > 0) {
         updateHeaderStats();
+        updateFilterButtons();
         renderGroupList();
         updateFooterSummary();
       }
@@ -770,16 +976,24 @@
       "/backend-api/my/gen_images?limit=60",
     ];
     let libItems = [];
+    let lastStatus = "";
     for (const ep of candidates) {
-      const res = await fetchChatGPTJson(ep, token);
+      const res = await fetchChatGPTJson(ep, session);
       if (seqToken !== enrichSeq) return;
+      if (res?.__httpStatus) {
+        lastStatus = String(res.__httpStatus);
+        continue;
+      }
       const arr = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.images) ? res.images : (Array.isArray(res?.data) ? res.data : []));
       if (arr.length > 0) {
         libItems = arr;
         break;
       }
     }
-    if (!libItems.length) return;
+    if (!libItems.length) {
+      state.lastDiag = `path=${location.pathname}, libApi=${lastStatus || "empty"}, imgs=${document.querySelectorAll("main img").length}`;
+      return;
+    }
 
     const byFileId = new Map();
     const convIdsToFetch = new Set();
@@ -789,6 +1003,7 @@
       if (fid) visibleFileIds.add(fid);
     }));
 
+    const apiSyntheticEntries = [];
     for (const it of libItems) {
       const urlFid = extractFileIdFromUrl(it.url || it.image_url || it.asset_pointer || "");
       const rawFid = String(it.file_id || it.id || "").trim();
@@ -797,6 +1012,7 @@
       const prompt = cleanText(it.prompt || it.caption || it.description || it.metadata?.prompt || "");
       const title = cleanText(it.title || "");
       const cid = String(it.conversation_id || "").trim();
+      const directUrl = String(it.url || it.image_url || "").trim();
       const entry = {
         userPrompt: "",
         genPrompt: prompt || title,
@@ -808,12 +1024,26 @@
       if (cid && (!prompt || prompt.length < 24) && (!visibleFileIds.size || visibleFileIds.has(fid) || visibleFileIds.has(rawFid))) {
         convIdsToFetch.add(cid);
       }
+      if (!visibleFileIds.size) {
+        apiSyntheticEntries.push({
+          images: [{ fileId: fid, url: directUrl, isSediment: /^file_[0-9a-f]/i.test(fid), prompt }],
+          userPrompt: "",
+          genPrompt: prompt || title,
+          title,
+        });
+      }
+    }
+
+    let addedFromLib = 0;
+    if (!groups.length && apiSyntheticEntries.length) {
+      addedFromLib = await synthesizeMissingApiGroups(groups, apiSyntheticEntries, session, location.href);
     }
 
     // Apply immediate library metadata first
     let changed = applyEnrichedPrompts(groups, { byFileId, orderedGroups: [] });
-    if (changed > 0 && seqToken === enrichSeq) {
+    if ((changed > 0 || addedFromLib > 0) && seqToken === enrichSeq) {
       updateHeaderStats();
+      updateFilterButtons();
       renderGroupList();
       updateFooterSummary();
     }
@@ -824,12 +1054,12 @@
       if (seqToken !== enrichSeq) return;
       const slice = cids.slice(i, i + 3);
       const results = await Promise.all(
-        slice.map((cid) => fetchChatGPTJson(`/backend-api/conversation/${encodeURIComponent(cid)}`, token))
+        slice.map((cid) => fetchChatGPTJson(`/backend-api/conversation/${encodeURIComponent(cid)}`, session))
       );
       if (seqToken !== enrichSeq) return;
       const batchMap = new Map();
       results.forEach((convData, idx) => {
-        if (!convData) return;
+        if (!convData || convData.__httpStatus) return;
         const parsed = parseConversationMapping(convData);
         const convUrl = `${location.origin}/c/${slice[idx]}`;
         parsed.byFileId.forEach((info, fid) => {
@@ -1393,6 +1623,8 @@
     groups: [],
     filter: "all", // all | image_group | prompt_only
     importing: false,
+    syncing: false,
+    lastDiag: "",
     commonTags: "ChatGPT",
     folder: "",
     autoOrganize: false,
@@ -1412,7 +1644,12 @@
   let filterButtons = {};
 
   function ensureShadowUI() {
-    if (shadowRoot) return shadowRoot;
+    if (shadowRoot) {
+      if (document.body && !document.body.contains(shadowRoot.host)) {
+        document.body.appendChild(shadowRoot.host);
+      }
+      return shadowRoot;
+    }
     let host = document.getElementById(HOST_ID);
     if (!host) {
       host = document.createElement("div");
@@ -1707,9 +1944,15 @@
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = state.groups.length === 0
-        ? "当前页面暂未检测到 ChatGPT 生成图片或提示词代码块。你可以先上下滚动对话加载历史消息，再点击右上角「↻ 重新扫描页面」。"
-        : "当前筛选条件下没有内容，可切换上方「全部」查看。";
+      if (state.syncing && state.groups.length === 0) {
+        empty.textContent = "正在从 ChatGPT 会话读取图片与提示词…";
+      } else if (state.groups.length === 0) {
+        empty.textContent = "当前页面暂未检测到 ChatGPT 生成图片或提示词代码块。你可以先上下滚动对话加载历史消息，再点击右上角「↻ 重新扫描页面」。"
+          + (state.lastDiag ? `\n（${state.lastDiag}）` : "");
+        empty.style.whiteSpace = "pre-line";
+      } else {
+        empty.textContent = "当前筛选条件下没有内容，可切换上方「全部」查看。";
+      }
       listEl.appendChild(empty);
       return;
     }
@@ -1907,17 +2150,29 @@
     renderGroupList();
     updateFooterSummary();
 
-    // Asynchronously enrich prompts from ChatGPT's logged-in conversation/library API
-    // so hidden `image_gen` tool prompts & `/library` grids always get their prompts (#221).
+    // Always run session API sync on /c/<id>, /library, /images, or whenever image groups exist,
+    // even if initial DOM scan returned 0 groups (SPA navigation / virtualized turns / DOM drift) (#221).
     const mySeq = ++enrichSeq;
-    const hasMissingOrImg = fresh.some((g) => g.kind === "image_group");
-    if (hasMissingOrImg) {
-      if (subEl) subEl.textContent += " · 正在同步完整提示词…";
+    const convId = extractConversationIdFromUrl(location.href);
+    const isLibraryPath = /\/(?:library|images)(?:\/|$|\?)/i.test(location.pathname || "");
+    const shouldSyncApi = Boolean(convId || isLibraryPath || fresh.some((g) => g.kind === "image_group"));
+    if (shouldSyncApi) {
+      state.syncing = true;
+      if (subEl) subEl.textContent += " · 正在同步会话数据…";
+      if (!fresh.length) renderGroupList();
       void enrichGroupsFromChatGPTAPI(fresh, mySeq).finally(() => {
         if (mySeq === enrichSeq) {
+          state.syncing = false;
           updateHeaderStats();
+          updateFilterButtons();
+          renderGroupList();
+          updateFooterSummary();
         }
       });
+    } else {
+      state.syncing = false;
+      state.lastDiag = `turns=${getTurnNodes(document).length}, imgs=${document.querySelectorAll("main img").length}, path=${location.pathname}`;
+      if (!fresh.length) renderGroupList();
     }
   }
 

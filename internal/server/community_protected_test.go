@@ -147,13 +147,29 @@ func TestCommunityProtectedResourcesAndSiteModelGate(t *testing.T) {
 		t.Fatalf("expected 403 site_model_required for BYOK with community style, got %d %s", rrByok.Code, rrByok.Body.String())
 	}
 
-	// 3. Site model with LOCKED community style MUST be blocked (403 asset_locked)
+	// 3. Site model with LOCKED community style MUST be blocked (403 asset_locked) with structured lockedAssets (#231)
 	rrLocked := doReq(t, h, srv.Token, http.MethodPost, "/api/generate", map[string]any{
 		"modelRef": "site:seedream-4.5",
 		"input":    map[string]any{"theme": "一只喝茶的小猫", "style": "CS-001", "ratio": "3:4"},
 	})
 	if rrLocked.Code != http.StatusForbidden || !strings.Contains(rrLocked.Body.String(), "asset_locked") {
 		t.Fatalf("expected 403 asset_locked before unlock, got %d %s", rrLocked.Code, rrLocked.Body.String())
+	}
+	var lockedPayload struct {
+		Code            string `json:"code"`
+		TotalUnlockCost int    `json:"totalUnlockCost"`
+		LockedAssets    []struct {
+			Code       string `json:"code"`
+			Name       string `json:"name"`
+			Kind       string `json:"kind"`
+			UnlockCost int    `json:"unlockCost"`
+		} `json:"lockedAssets"`
+	}
+	if err := json.Unmarshal(rrLocked.Body.Bytes(), &lockedPayload); err != nil {
+		t.Fatalf("unmarshal locked payload: %v", err)
+	}
+	if len(lockedPayload.LockedAssets) != 1 || lockedPayload.LockedAssets[0].Code != "CS-001" || lockedPayload.TotalUnlockCost != 12 {
+		t.Fatalf("expected structured lockedAssets for CS-001 cost=12, got %+v", lockedPayload)
 	}
 
 	// 4. Unlock via /api/resources/community/CS-001/unlock, then site model succeeds without local prompt leak

@@ -921,6 +921,11 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 	var itemRefsList [][]string
 	var itemRefDirectives []string
 	var collectedItemRefMetas []RunRefMeta
+	var lockedAssets []map[string]any
+	seenLocked := map[string]bool{}
+	totalUnlockCost := 0
+	firstLockedMsg := ""
+	refreshedLockedOnce := false
 	for _, it := range body.Items {
 		iRefs, iRefDir, iMetas := resolveItemRefsAndDirective(body.Refs, body.RefMeta, it, "")
 		itemRefsList = append(itemRefsList, iRefs)
@@ -990,8 +995,13 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 				if !meta.Known || (!meta.Unlocked && !meta.IsMine) {
 					// Re-check live unlock status once so a purchase made on the website
 					// takes effect immediately instead of being blocked by a stale cache (#207).
-					if _, freshMeta := s.inspectProtectedResourceFresh(r.Context(), chk.kind, chk.id); freshMeta.Known {
-						meta = freshMeta
+					if !refreshedLockedOnce {
+						refreshedLockedOnce = true
+						if _, freshMeta := s.inspectProtectedResourceFresh(r.Context(), chk.kind, chk.id); freshMeta.Known {
+							meta = freshMeta
+						}
+					} else if _, cachedFresh := s.inspectProtectedResource(r.Context(), chk.kind, chk.id); cachedFresh.Known {
+						meta = cachedFresh
 					}
 				}
 				if meta.Known && !meta.Unlocked && !meta.IsMine {
@@ -999,10 +1009,21 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 					if chk.kind == "layout" {
 						label = "图型"
 					}
-					return nil, &apiError{
-						Status: http.StatusForbidden,
-						Code:   "asset_locked",
-						Msg:    fmt.Sprintf("尚未解锁%s%s %s《%s》（需 %d 积分），请先解锁后再使用网站模型生图", scopeShort, label, meta.Code, meta.Name, max(1, meta.UnlockCost)),
+					cost := max(1, meta.UnlockCost)
+					key := strings.ToUpper(strings.TrimSpace(meta.Code))
+					if key != "" && !seenLocked[key] {
+						seenLocked[key] = true
+						totalUnlockCost += cost
+						lockedAssets = append(lockedAssets, map[string]any{
+							"code":       meta.Code,
+							"name":       meta.Name,
+							"kind":       chk.kind,
+							"unlockCost": cost,
+							"source":     meta.Source,
+						})
+						if firstLockedMsg == "" {
+							firstLockedMsg = fmt.Sprintf("尚未解锁%s%s %s《%s》（需 %d 积分），确认后可一键解锁并继续生成", scopeShort, label, meta.Code, meta.Name, cost)
+						}
 					}
 				}
 				// Never build or concatenate hidden community prompt locally; website injects it server-side.
@@ -1075,6 +1096,23 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 		itemUsesProtected = append(itemUsesProtected, usesProtectedResource)
 		itemRatios = append(itemRatios, firstStr(it.Ratio, "3:4"))
 		itemThemes = append(itemThemes, firstStr(it.Theme, body.Input.Theme))
+	}
+
+	if len(lockedAssets) > 0 {
+		msg := firstLockedMsg
+		if len(lockedAssets) > 1 {
+			msg = fmt.Sprintf("当前包含 %d 项未解锁的收费画风/图型（共需 %d 积分），确认后可一键解锁并继续生成", len(lockedAssets), totalUnlockCost)
+		}
+		return nil, &apiError{
+			Status: http.StatusForbidden,
+			Code:   "asset_locked",
+			Msg:    msg,
+			Extra: map[string]any{
+				"lockedAssets":    lockedAssets,
+				"totalUnlockCost": totalUnlockCost,
+				"siteBase":        s.Site.Base(),
+			},
+		}
 	}
 
 	var quoteID string

@@ -1,5 +1,10 @@
 import { api, clear, cloneData, closeModal, el, hasOwn, localImg, money, onEvent, packImg, showModal, toast } from "../api.js";
-import { maybeHandleInsufficientCashError } from "../economy.js";
+import {
+  findLockedPaidAssets,
+  maybeHandleAssetLockedError,
+  maybeHandleInsufficientCashError,
+  openBatchUnlockModal,
+} from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { buildGroupedModelSelect } from "./create.js";
 import {
@@ -3336,6 +3341,22 @@ export async function renderCanvas(host, ctx, params = {}) {
     const targetOut = outNode || primaryOutputNode();
     const effModel = targetOut?.modelRef || state.modelRef;
     const effRes = RESOLUTIONS.includes(targetOut?.resolution) ? targetOut.resolution : "1k";
+    if (String(effModel || "").startsWith("site:")) {
+      const lockedAssets = findLockedPaidAssets(items, catalog.styles, catalog.layouts);
+      if (lockedAssets.length > 0) {
+        openBatchUnlockModal({
+          lockedAssets,
+          styles: catalog.styles,
+          layouts: catalog.layouts,
+          actionLabel: "继续生成",
+          onUnlocked: () => {
+            renderWorkspace();
+            runItems(items, confirmed, targetOut);
+          },
+        });
+        return;
+      }
+    }
     try {
       const copyNodes = state.graph.nodes.filter((n) => n.type === "copy");
       const runTitle = deriveCanvasRunTitle(state.name, items, copyNodes, state.assistantPrompt);
@@ -3370,6 +3391,17 @@ export async function renderCanvas(host, ctx, params = {}) {
       renderWorkspace();
       toast(`已提交 ${items.length} 张组合生图（${effRes.toUpperCase()}）`);
     } catch (e) {
+      if (maybeHandleAssetLockedError(e, {
+        styles: catalog.styles,
+        layouts: catalog.layouts,
+        actionLabel: "继续生成",
+        onUnlocked: () => {
+          renderWorkspace();
+          runItems(items, confirmed, targetOut);
+        },
+      })) {
+        return;
+      }
       if (!maybeHandleInsufficientCashError(e, {
         resolution: effRes,
         onSwitchTo1k: () => {

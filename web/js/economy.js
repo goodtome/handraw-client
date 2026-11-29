@@ -1,4 +1,4 @@
-import { closeModal, el, openURL, showModal } from "./api.js";
+import { api, closeModal, el, openURL, showModal, toast } from "./api.js";
 
 /**
  * Formats micro-yuan (1 CNY = 1,000,000 micros) consistently with handraw-web.
@@ -297,4 +297,239 @@ export function maybeHandleInsufficientCashError(err, { resolution = "", onSwitc
   }
   showModal(title, body, actions);
   return true;
+}
+
+/**
+ * Inspects an array of generation items against local catalog styles/layouts
+ * and returns deduplicated locked paid resources (#231).
+ */
+export function findLockedPaidAssets(items, styles = [], layouts = []) {
+  const styleMap = new Map();
+  for (const s of Array.isArray(styles) ? styles : []) {
+    const k = String(s?.number || s?.code || s?.id || "").trim().toUpperCase();
+    if (k) styleMap.set(k, s);
+  }
+  const layoutMap = new Map();
+  for (const l of Array.isArray(layouts) ? layouts : []) {
+    const k = String(l?.code || l?.number || l?.id || "").trim().toUpperCase();
+    if (k) layoutMap.set(k, l);
+  }
+  const seen = new Set();
+  const locked = [];
+  const check = (rawCode, kind) => {
+    const code = String(rawCode || "").trim().replace(/^#/, "");
+    const key = code.toUpperCase();
+    if (!key || seen.has(key)) return;
+    const item = kind === "layout" ? layoutMap.get(key) : styleMap.get(key);
+    if (!item) return;
+    const isProtected = Boolean(
+      item.promptHidden
+      || item.source === "community"
+      || item.source === "exclusive"
+      || item.sourceType === "community"
+      || item.sourceType === "exclusive"
+      || Number(item.unlockCost || 0) > 0
+    );
+    const cost = Number(item.unlockCost || 0);
+    if (isProtected && cost > 0 && !item.unlocked && !item.isMine) {
+      seen.add(key);
+      locked.push({
+        code: item.number || item.code || item.id || code,
+        name: item.nameZh || item.name_zh || item.name || item.generationName || code,
+        kind,
+        unlockCost: Math.max(1, Math.round(cost)),
+        source: item.source || item.sourceType || "community",
+      });
+    }
+  };
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || typeof it !== "object") continue;
+    check(it.style || it.style1, "style");
+    check(it.style2, "style");
+    check(it.layout, "layout");
+  }
+  return locked;
+}
+
+function markLocalAssetsUnlocked(unlockedCodes, styles = [], layouts = []) {
+  const set = new Set((unlockedCodes || []).map((c) => String(c || "").trim().replace(/^#/, "").toUpperCase()));
+  if (!set.size) return;
+  for (const list of [styles, layouts]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const k = String(item?.number || item?.code || item?.id || "").trim().replace(/^#/, "").toUpperCase();
+      if (k && set.has(k)) {
+        item.unlocked = true;
+      }
+    }
+  }
+}
+
+/**
+ * Opens a one-click confirmation dialog to automatically unlock one or more
+ * paid styles/layouts and immediately resume the pending generation (#231).
+ */
+export function openBatchUnlockModal({
+  lockedAssets = [],
+  siteBase = "https://handraw-style.com",
+  styles = [],
+  layouts = [],
+  actionLabel = "继续生成",
+  onUnlocked = null,
+} = {}) {
+  const list = (Array.isArray(lockedAssets) ? lockedAssets : [])
+    .filter((a) => a && String(a.code || "").trim())
+    .map((a) => ({
+      code: String(a.code).trim(),
+      name: String(a.name || a.code).trim(),
+      kind: a.kind === "layout" ? "layout" : "style",
+      unlockCost: Math.max(1, Math.round(Number(a.unlockCost || 5))),
+      source: String(a.source || "community").trim().toLowerCase(),
+    }));
+  if (!list.length) return false;
+
+  const totalCost = list.reduce((sum, a) => sum + a.unlockCost, 0);
+  const cleanSiteBase = String(siteBase || "https://handraw-style.com").replace(/\/+$/, "");
+  const single = list.length === 1 ? list[0] : null;
+  const title = single
+    ? `🔓 确认解锁收费${single.kind === "layout" ? "图型" : "画风"}`
+    : `🔓 确认一键解锁 ${list.length} 项收费资源`;
+
+  const errBox = el("div", {
+    class: "card hidden",
+    style: {
+      padding: "9px 12px",
+      background: "rgba(184, 51, 42, 0.08)",
+      borderColor: "rgba(184, 51, 42, 0.3)",
+      color: "var(--danger, #b91c1c)",
+      fontSize: "12.5px",
+      lineHeight: "1.55",
+    },
+  });
+
+  const rows = list.map((a) => {
+    const scope = a.source === "exclusive" ? "官网独占" : "社区收费";
+    const kindLbl = a.kind === "layout" ? "图型" : "画风";
+    return el("div", {
+      class: "row",
+      style: {
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "10px",
+        padding: "8px 10px",
+        borderRadius: "8px",
+        background: "var(--paper, #f6f3ec)",
+        border: "1px solid var(--line, rgba(30,27,24,0.1))",
+      },
+    },
+      el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+        el("strong", { style: { fontSize: "13px" } }, `${a.code}《${a.name}》`),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, `${scope}${kindLbl} · 永久解锁，后续重复使用不重复扣分`)
+      ),
+      el("span", { class: "badge badge-accent", style: { flexShrink: 0 } }, `🔒 ${a.unlockCost} 积分`)
+    );
+  });
+
+  const body = el("div", { class: "col", style: { gap: "10px" } },
+    el("p", { style: { margin: 0, lineHeight: "1.6", fontSize: "13px" } },
+      single
+        ? `当前使用了需积分解锁的${single.kind === "layout" ? "图型" : "画风"}，确认后将自动扣除 ${totalCost} 积分完成解锁并立即${actionLabel}：`
+        : `当前画布包含 ${list.length} 项尚未解锁的收费资源，共需 ${totalCost} 积分，确认后将自动依次解锁并立即${actionLabel}：`
+    ),
+    el("div", { class: "col", style: { gap: "6px", maxHeight: "220px", overflowY: "auto" } }, ...rows),
+    errBox
+  );
+
+  const cancelBtn = el("button", { type: "button", class: "btn", onClick: closeModal }, "取消");
+  const walletBtn = el("button", {
+    type: "button",
+    class: "btn hidden",
+    onClick: () => {
+      closeModal();
+      openURL(`${cleanSiteBase}/?view=wallet`);
+    },
+  }, "前往获取积分 ↗");
+
+  const confirmText = list.length > 1
+    ? `🔓 确认支付 ${totalCost} 积分一键解锁 (${list.length}项) 并${actionLabel}`
+    : `🔓 确认支付 ${totalCost} 积分解锁并${actionLabel}`;
+  const confirmBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    dataset: { role: "confirm-batch-unlock" },
+    onClick: async () => {
+      confirmBtn.disabled = true;
+      cancelBtn.disabled = true;
+      errBox.classList.add("hidden");
+      walletBtn.classList.add("hidden");
+      const unlockedCodes = [];
+      try {
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          confirmBtn.textContent = list.length > 1 ? `正在解锁 (${i + 1}/${list.length})…` : "正在解锁…";
+          await api("POST", `/api/resources/community/${encodeURIComponent(item.code)}/unlock`, {});
+          unlockedCodes.push(item.code);
+        }
+        markLocalAssetsUnlocked(unlockedCodes, styles, layouts);
+        closeModal();
+        toast(
+          list.length > 1
+            ? `已解锁 ${list.length} 项收费资源，正在自动${actionLabel}…`
+            : `已解锁《${list[0].name}》，正在自动${actionLabel}…`
+        );
+        if (typeof onUnlocked === "function") {
+          onUnlocked(unlockedCodes);
+        }
+      } catch (err) {
+        if (unlockedCodes.length > 0) {
+          markLocalAssetsUnlocked(unlockedCodes, styles, layouts);
+        }
+        const msg = String(err?.message || "解锁失败，请稍后重试");
+        errBox.textContent = msg;
+        errBox.classList.remove("hidden");
+        if (err?.status === 402 || err?.code === "insufficient_credits" || /积分不足|余额不足/.test(msg)) {
+          walletBtn.classList.remove("hidden");
+        }
+        confirmBtn.disabled = false;
+        cancelBtn.disabled = false;
+        confirmBtn.textContent = confirmText;
+      }
+    },
+  }, confirmText);
+
+  showModal(title, body, [cancelBtn, walletBtn, confirmBtn]);
+  return true;
+}
+
+/**
+ * Intercepts 403 `asset_locked` errors from /api/generate and opens a one-click
+ * confirm-to-unlock-and-continue modal (#231).
+ */
+export function maybeHandleAssetLockedError(err, { styles = [], layouts = [], actionLabel = "继续生成", onUnlocked = null } = {}) {
+  const code = String(err?.code || "").toLowerCase();
+  if (code !== "asset_locked") return false;
+  const data = err?.data && typeof err.data === "object" ? err.data : {};
+  let lockedAssets = Array.isArray(data.lockedAssets) ? data.lockedAssets : [];
+  if (!lockedAssets.length) {
+    const msg = String(err?.message || "");
+    const m = msg.match(/([A-Za-z0-9_-]{3,24})《([^》]+)》[^0-9]*(\d+)\s*积分/);
+    if (m) {
+      lockedAssets = [{
+        code: m[1],
+        name: m[2],
+        kind: msg.includes("图型") ? "layout" : "style",
+        unlockCost: Number(m[3]) || 5,
+        source: msg.includes("官网独占") ? "exclusive" : "community",
+      }];
+    }
+  }
+  if (!lockedAssets.length) return false;
+  return openBatchUnlockModal({
+    lockedAssets,
+    siteBase: data.siteBase || "https://handraw-style.com",
+    styles,
+    layouts,
+    actionLabel,
+    onUnlocked,
+  });
 }

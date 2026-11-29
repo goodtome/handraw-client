@@ -51,6 +51,7 @@ const EXPECTED_4XX_CODES = new Set([
   "token_scope_denied",
   "feature_not_enabled",
   "insufficient_cash",
+  "asset_locked",
   "quote_expired",
   "quote_required",
   "endpoint_unavailable",

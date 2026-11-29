@@ -1,6 +1,12 @@
 import { api, clear, closeModal, el, galleryImg, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
-import { computeResolutionHint, maybeHandleInsufficientCashError, parseEconomy } from "../economy.js";
+import {
+  computeResolutionHint,
+  maybeHandleAssetLockedError,
+  maybeHandleInsufficientCashError,
+  openBatchUnlockModal,
+  parseEconomy,
+} from "../economy.js";
 import { openRecipeEditor, openRecipeManagerModal } from "./recipes.js";
 import { mountSlotPanels } from "../plugins-host.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -2007,6 +2013,31 @@ export async function renderCreate(root, ctx, params = {}) {
       return;
     }
 
+    if (!state.directPrompt) {
+      const lockedSel = findProtectedSelections()
+        .filter((p) => p.item && !p.item.unlocked && !p.item.isMine)
+        .map((p) => ({
+          code: p.id,
+          name: p.name,
+          kind: p.kindLabel === "图型" ? "layout" : "style",
+          unlockCost: Math.max(1, Number(p.item.unlockCost || 5)),
+          source: p.item.source || "community",
+        }));
+      if (lockedSel.length > 0) {
+        openBatchUnlockModal({
+          lockedAssets: lockedSel,
+          styles,
+          layouts,
+          actionLabel: "继续生成",
+          onUnlocked: () => {
+            syncSiteModelGuard();
+            handleComposerSubmit();
+          },
+        });
+        return;
+      }
+    }
+
     // Mode 1: Editing a specific card's prompt -> directly generate/redraw just that card
     if (state.composerMode === "image") {
       const turn = currentTurn();
@@ -2309,6 +2340,17 @@ export async function renderCreate(root, ctx, params = {}) {
       renderAll();
       toast(targetItems.length > 1 ? `已提交 ${targetItems.length} 张生成任务` : "已提交生成队列，完成后自动显影");
     } catch (e) {
+      if (maybeHandleAssetLockedError(e, {
+        styles,
+        layouts,
+        actionLabel: "继续生成",
+        onUnlocked: () => {
+          syncSiteModelGuard();
+          generateTurnItems(turn, targetItems, confirmed);
+        },
+      })) {
+        return;
+      }
       if (!maybeHandleInsufficientCashError(e, {
         resolution: state.resolution,
         onSwitchTo1k: () => {

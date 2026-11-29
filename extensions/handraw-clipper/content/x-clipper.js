@@ -87,6 +87,66 @@
     return "";
   }
 
+  const PROMPT_IN_REPLY_EXPLICIT_RE = /评论区|楼下|回复里|回复中|评论里|评论中|见评论|在评论|看评论|附评论|置顶评论|prompt\b.{0,30}(below|reply|replies|comment|comments|thread)|in the (reply|replies|comments)|reply below|thread below|check (the )?comments/i;
+  const PROMPT_INLINE_HEADER_RE = /(?:^|\n)\s*(?:ref\.?\s*)?(?:prompt|提示词|咒语)\s*(?:[:：]|👇[\u{1F3FB}-\u{1F3FF}]?|⬇️|⬇|↓|\n)/iu;
+  const PROMPT_SIGNAL_RE = /(prompt|提示词|咒语|构图|光影|色调|画幅|镜头|插画|海报|写实|人像|风格|9:16|3:4|16:9|4:5|1:1|photorealistic|cinematic|editorial|illustration|composition|lighting|camera|portrait|poster|--ar\b)/i;
+  const CHATTER_REPLY_RE = /^(?:thanks|thank\s*you|thx|tysm|appreciate\s+it|glad\s+you\s+like|you'?re\s+welcome|welcome|haha|lol|lmao|nice\s+one|awesome|agreed|definitely|truly|cheers|love\s+it|sure|yes|yeah|yep|nope|谢谢|多谢|感谢|哈哈|是的呢|是的|对的|不错|确实|谦虚了|点个关注|欢迎|可以的|太强了|必须得|很舒服|后面可以考虑)/i;
+
+  function isChatterOrStrangerReplyText(text, authorHandle) {
+    const t = String(text || "").trim();
+    if (!t || t.length < 6) return true;
+    const authorNorm = String(authorHandle || "").trim().toLowerCase().replace(/^@/, "");
+    // Replies starting with @otherHandle are direct conversations with commenters, not self-reply prompts (#229).
+    const leadingMention = t.match(/^@([A-Za-z0-9_]{1,30})\b/);
+    if (leadingMention) {
+      const target = leadingMention[1].toLowerCase();
+      if (!authorNorm || target !== authorNorm) {
+        return true;
+      }
+    }
+    if (t.length <= 100 && !PROMPT_SIGNAL_RE.test(t) && CHATTER_REPLY_RE.test(t)) {
+      return true;
+    }
+    return false;
+  }
+
+  function mainTweetAlreadyHasPrompt(mainText) {
+    const t = String(mainText || "").trim();
+    if (!t) return false;
+    const m = PROMPT_INLINE_HEADER_RE.exec(t);
+    if (m) {
+      const after = t.slice(m.index + m[0].length).trim();
+      if (after.length >= 80 && !PROMPT_IN_REPLY_EXPLICIT_RE.test(after.slice(0, 60))) {
+        return true;
+      }
+    }
+    // Long descriptive tweet with prompt cues and no explicit "in comments" pointer
+    if (t.length >= 260 && PROMPT_SIGNAL_RE.test(t) && !PROMPT_IN_REPLY_EXPLICIT_RE.test(t)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isReplyingToOtherUserInDom(article, authorHandle) {
+    if (!article) return false;
+    const authorNorm = String(authorHandle || "").trim().toLowerCase().replace(/^@/, "");
+    const tweetTextEl = article.querySelector('[data-testid="tweetText"]');
+    // Inspect reply context line ("Replying to @xxx" / "回复 @xxx") that appears above tweetText
+    const candidates = Array.from(article.querySelectorAll("div, span"));
+    for (const el of candidates) {
+      if (tweetTextEl && (el === tweetTextEl || tweetTextEl.contains(el) || el.contains(tweetTextEl))) continue;
+      if (isInsideQuotedTweet(el, article)) continue;
+      const txt = (el.textContent || "").trim();
+      if (!txt || txt.length > 120) continue;
+      if (!/(?:Replying to|回复)\s+@/i.test(txt)) continue;
+      const handles = Array.from(txt.matchAll(/@([A-Za-z0-9_]{1,30})/g)).map((m) => m[1].toLowerCase());
+      if (handles.some((h) => !authorNorm || h !== authorNorm)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function extractGqlTweetNode(rawResult) {
     if (!rawResult || typeof rawResult !== "object") return null;
     const tr = rawResult.__typename === "TweetWithVisibilityResults" ? rawResult.tweet : rawResult;
@@ -97,8 +157,10 @@
     const noteText = tr.note_tweet?.note_tweet_results?.result?.text || "";
     const fullText = String(noteText || legacy.full_text || "").trim();
     const tid = String(tr.rest_id || legacy.id_str || "").trim();
+    const inReplyToStatusId = String(legacy.in_reply_to_status_id_str || "").trim();
+    const inReplyToScreenName = String(legacy.in_reply_to_screen_name || "").trim();
     if (!tid && !fullText) return null;
-    return { id: tid, screenName, text: fullText };
+    return { id: tid, screenName, text: fullText, inReplyToStatusId, inReplyToScreenName };
   }
 
   // Fast in-page X GraphQL TweetDetail fetch (#222): grabs complete Note Tweet main
@@ -169,6 +231,7 @@
       const authorNorm = String(focal.screenName || expectedAuthor || "").trim().toLowerCase().replace(/^@/, "");
       const mainText = focal.text || "";
       const seen = new Set([mainText]);
+      const selfThreadIds = new Set([statusId]);
       const replyTexts = [];
       const replyUrls = [];
       const start = focalIdx >= 0 ? focalIdx + 1 : 1;
@@ -176,8 +239,14 @@
         const n = nodes[i];
         const sn = String(n.screenName || "").trim().toLowerCase().replace(/^@/, "");
         if (!authorNorm || sn !== authorNorm) continue;
+        // Strict self-reply chain check (#229): exclude author's casual replies to other commenters
+        const replyToSn = String(n.inReplyToScreenName || "").trim().toLowerCase().replace(/^@/, "");
+        if (replyToSn && replyToSn !== authorNorm) continue;
+        if (n.inReplyToStatusId && !selfThreadIds.has(n.inReplyToStatusId)) continue;
         if (!n.text || n.text.length < 6 || seen.has(n.text)) continue;
+        if (isChatterOrStrangerReplyText(n.text, authorNorm)) continue;
         seen.add(n.text);
+        if (n.id) selfThreadIds.add(n.id);
         replyTexts.push(n.text);
         if (n.id) replyUrls.push(`https://x.com/${n.screenName || authorNorm}/status/${n.id}`);
         if (replyTexts.length >= 3) break;
@@ -371,9 +440,13 @@
       if (!sameHandle(candAuthor, authorHandle)) {
         continue;
       }
+      if (isReplyingToOtherUserInDom(cand, authorHandle)) {
+        continue;
+      }
       await tryExpandTweetInline(cand);
       const txt = readTweetText(cand);
       if (!txt || txt.length < 6 || seen.has(txt)) continue;
+      if (isChatterOrStrangerReplyText(txt, authorHandle)) continue;
       seen.add(txt);
       replyTexts.push(txt);
       const rUrl = extractCanonicalStatusUrl(cand);
@@ -420,10 +493,13 @@
     if (!/^https:\/\/x\.com\/[^/]+\/status\/\d+/i.test(sourceUrl || "")) return false;
     if (!sourceAuthor) return false;
     const t = String(mainText || "").trim();
+    // If main tweet ALREADY contains a substantial inline prompt (e.g. "Prompt ⬇️\n..."),
+    // don't go hunting comment replies where chatter lives (#229).
+    if (mainTweetAlreadyHasPrompt(t)) return false;
     if (PROMPT_IN_REPLY_RE.test(t)) return true;
     // Even on list views without explicit "prompt below" wording, short/medium media
     // posts often place the actual prompt in the author's first self-reply (#222).
-    if (!isStatusDetailPage() && hasMedia && t.length < 520) return true;
+    if (!isStatusDetailPage() && hasMedia && t.length < 320) return true;
     return false;
   }
 
@@ -534,14 +610,19 @@
         if (res?.ok) {
           btn.classList.add("is-saved");
           btn.textContent = "✓ 已收进灵感库";
+          const serverPrompt = typeof res?.item?.prompt === "string" ? res.item.prompt.trim() : null;
           const gotReplies = Number(res.repliesFound || 0) > 0 || (payload.replyTexts && payload.replyTexts.length > 0);
           const replyHint = gotReplies ? "（已自动合并作者评论区提示词）" : "";
           const warnHint = res.imageWarning ? `（${res.imageWarning}）` : "";
-          showInlineToast(
-            res.channel === "cloud"
-              ? `☁ 已存入云端暂存箱${replyHint}，打开手绘风客户端自动同步`
-              : `✓ 已收进手绘风灵感库${replyHint}${warnHint || "，AI 正在后台整理提示词"}`
-          );
+          if (res.channel !== "cloud" && serverPrompt === "") {
+            showInlineToast(`✓ 已收进灵感图（该帖未包含提示词）${warnHint}`);
+          } else {
+            showInlineToast(
+              res.channel === "cloud"
+                ? `☁ 已存入云端暂存箱${replyHint}，打开手绘风客户端自动同步`
+                : `✓ 已收进手绘风灵感库${replyHint}${warnHint || "，AI 正在后台整理提示词"}`
+            );
+          }
         } else {
           btn.disabled = false;
           btn.textContent = "📌 收进手绘风";

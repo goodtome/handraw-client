@@ -185,7 +185,7 @@ function getShareEligibility(item) {
   if (item?.runPublishedWorkId) return { ok: false, reason: "已在社区作品上架" };
   if (item?.runIsSkill) return { ok: false, reason: "手绘配方作品请去画廊发布" };
   const hasImg = Boolean(item?.imagePath || item?.imageUrl);
-  const hasPrompt = Boolean(String(item?.prompt || item?.promptZh || item?.rawText || "").trim());
+  const hasPrompt = Boolean(String(item?.prompt || item?.promptZh || "").trim());
   if (!hasImg) return { ok: false, reason: "缺少图片" };
   if (!hasPrompt) return { ok: false, reason: "缺少提示词" };
   return { ok: true, published: Boolean(item?.publishedId) };
@@ -1656,8 +1656,14 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
     const imgSrc = cur.imagePath ? localImg(cur.imagePath) : (cur.imageUrl ? remoteThumb(cur.imageUrl, 760) : "");
     const promptDisplay = el("div", { class: "insp-prompt-text" }, "");
     const updatePrompt = () => {
-      const base = (showZh && cur.promptZh) ? cur.promptZh : (cur.prompt || cur.promptZh || cur.rawText || "");
-      promptDisplay.textContent = applySlotValues(base, slots, slotValues);
+      const base = (showZh && cur.promptZh) ? cur.promptZh : (cur.prompt || cur.promptZh || "");
+      if (base.trim()) {
+        promptDisplay.classList.remove("muted");
+        promptDisplay.textContent = applySlotValues(base, slots, slotValues);
+      } else {
+        promptDisplay.classList.add("muted");
+        promptDisplay.textContent = "暂无提示词（原帖未提供生图提示词）";
+      }
     };
     updatePrompt();
 
@@ -2562,7 +2568,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
     const inBatch = viewState.batchMode;
     const cards = currentPageItems.map((item) => {
       const imgSrc = item.imagePath ? localImg(item.imagePath) : (item.imageUrl ? remoteThumb(item.imageUrl, 480) : "");
-      const excerpt = (item.promptZh || item.prompt || item.rawText || "").replace(/\s+/g, " ").trim().slice(0, 88);
+      const excerpt = (item.promptZh || item.prompt || "").replace(/\s+/g, " ").trim().slice(0, 88) || "暂无提示词";
       const elig = getShareEligibility(item);
       const selected = inBatch && viewState.selectedIds.has(item.id);
 

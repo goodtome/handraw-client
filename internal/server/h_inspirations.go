@@ -1352,6 +1352,10 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 	}
 	rawTxt := strings.TrimSpace(firstStr(body.RawText, body.Text))
 	prm := strings.TrimSpace(firstStr(body.Prompt, rawTxt))
+	if strings.TrimSpace(body.SourceURL) == "" {
+		body.SourceURL = extractFirstNetworkURL(rawTxt, prm)
+	}
+	isXClip := strings.EqualFold(strings.TrimSpace(body.SourceChannel), "x") || isXStatusURL(body.SourceURL)
 
 	// Expand truncated Note Tweet author replies via FxTwitter/VxTwitter when replyUrls are supplied (#222).
 	replyTexts := make([]string, 0, len(body.ReplyTexts))
@@ -1373,12 +1377,50 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 		}
 	}
 
-	if len(replyTexts) > 0 {
-		// Strip any pre-merged reply block from rawTxt so upgraded replyTexts replace cleanly.
-		baseMain := rawTxt
-		if idx := strings.Index(baseMain, "[作者评论区补充]"); idx >= 0 {
-			baseMain = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(baseMain[:idx]), "[主推文]"))
+	if isXClip {
+		baseMain, preReplies := splitPreMergedXText(rawTxt)
+		if len(replyTexts) == 0 && len(preReplies) > 0 {
+			replyTexts = preReplies
 		}
+		// Always expand truncated Note Tweet main text via FxTwitter/VxTwitter (#96, #229),
+		// even if author replies exist, so main-tweet prompts are never truncated.
+		if isXStatusURL(body.SourceURL) && (body.Truncated || looksLikeTruncatedXClip(baseMain)) {
+			fetchCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			ext, err := s.extractInspirationFromURL(fetchCtx, strings.TrimSpace(body.SourceURL))
+			cancel()
+			if err == nil {
+				extText := strings.TrimSpace(ext.Text)
+				if len([]rune(extText)) > len([]rune(baseMain)) {
+					baseMain = extText
+				}
+				if strings.TrimSpace(body.ImageURL) == "" && strings.TrimSpace(body.ImageDataURL) == "" && len(ext.Images) > 0 {
+					body.ImageURL = ext.Images[0]
+				}
+				if strings.TrimSpace(body.SourceAuthor) == "" && strings.TrimSpace(ext.Author) != "" {
+					body.SourceAuthor = strings.TrimSpace(ext.Author)
+				}
+				if strings.TrimSpace(ext.SourceURL) != "" {
+					body.SourceURL = strings.TrimSpace(ext.SourceURL)
+				}
+			}
+		}
+
+		// Extract clean prompt only, filtering out stranger @mention chatter and hype (#229).
+		// If neither main tweet nor author self-replies contain an actual prompt, prm is "".
+		cleanPrm, cleanReplies := resolveCleanXPrompt(baseMain, replyTexts, body.SourceAuthor)
+		prm = cleanPrm
+		if len(cleanReplies) > 0 {
+			joinedRep := strings.Join(cleanReplies, "\n\n")
+			if baseMain != "" {
+				rawTxt = "[主推文]\n" + baseMain + "\n\n[作者评论区补充]\n" + joinedRep
+			} else {
+				rawTxt = joinedRep
+			}
+		} else {
+			rawTxt = baseMain
+		}
+	} else if len(replyTexts) > 0 {
+		baseMain, _ := splitPreMergedXText(rawTxt)
 		var extra []string
 		for _, c := range replyTexts {
 			if c != "" && !strings.Contains(baseMain, c) {
@@ -1392,53 +1434,12 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 				prm = joined
 			} else {
 				rawTxt = "[主推文]\n" + baseMain + "\n\n[作者评论区补充]\n" + joined
-				if looksLikePromptInReplyTeaser(baseMain) {
-					// Main tweet is a teaser pointing to the comment section; use the clean reply prompt directly (#222).
-					prm = joined
-				} else {
-					prm = rawTxt
-				}
-			}
-		}
-	} else if idx := strings.Index(rawTxt, "[作者评论区补充]"); idx >= 0 {
-		baseMain := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawTxt[:idx]), "[主推文]"))
-		repPart := strings.TrimSpace(rawTxt[idx+len("[作者评论区补充]"):])
-		if repPart != "" && looksLikePromptInReplyTeaser(baseMain) {
-			prm = repPart
-		}
-	}
-	if strings.TrimSpace(body.SourceURL) == "" {
-		body.SourceURL = extractFirstNetworkURL(rawTxt, prm)
-	}
-
-	// X timeline/list views truncate long Note Tweets (~140 CJK / ~250 ASCII chars)
-	// behind a "Show more" / "显示更多" link. When clipped from X and truncated (or long
-	// enough to be a collapsed Note Tweet), enrich via FxTwitter/VxTwitter so the full
-	// prompt is captured automatically without manually expanding (#96).
-	hasAuthorReplies := len(body.ReplyTexts) > 0 || strings.Contains(rawTxt, "[作者评论区补充]")
-	if !hasAuthorReplies && isXStatusURL(body.SourceURL) && (body.Truncated || looksLikeTruncatedXClip(rawTxt)) {
-		fetchCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		ext, err := s.extractInspirationFromURL(fetchCtx, strings.TrimSpace(body.SourceURL))
-		cancel()
-		if err == nil {
-			extText := strings.TrimSpace(ext.Text)
-			if len([]rune(extText)) > len([]rune(rawTxt)) {
-				rawTxt = extText
-				prm = extText
-			}
-			if strings.TrimSpace(body.ImageURL) == "" && strings.TrimSpace(body.ImageDataURL) == "" && len(ext.Images) > 0 {
-				body.ImageURL = ext.Images[0]
-			}
-			if strings.TrimSpace(body.SourceAuthor) == "" && strings.TrimSpace(ext.Author) != "" {
-				body.SourceAuthor = strings.TrimSpace(ext.Author)
-			}
-			if strings.TrimSpace(ext.SourceURL) != "" {
-				body.SourceURL = strings.TrimSpace(ext.SourceURL)
+				prm = rawTxt
 			}
 		}
 	}
 
-	if strings.TrimSpace(body.ImageDataURL) == "" && strings.TrimSpace(body.ImageURL) == "" && prm == "" {
+	if strings.TrimSpace(body.ImageDataURL) == "" && strings.TrimSpace(body.ImageURL) == "" && prm == "" && rawTxt == "" {
 		return nil, bad("剪藏内容至少需要包含图片或文字")
 	}
 
@@ -1638,22 +1639,40 @@ func (s *Server) organizeInspirationItem(ctx context.Context, item inspirationIt
 		folderHint = "\n用户现有自定义分组列表（仅当高度匹配时从以下名称中精确选 1 个填入 folder 字段，不确定请留空 \"\"，严禁自造新分组名）：" + strings.Join(existingFolders, "、")
 	}
 
+	// Pre-strip stranger @mention chatter from X rawText before sending to LLM (#229)
+	isXSource := strings.EqualFold(strings.TrimSpace(item.Source), "x") || isXStatusURL(item.SourceURL)
+	if isXSource && strings.Contains(sourceText, "[作者评论区补充]") {
+		bm, reps := splitPreMergedXText(sourceText)
+		_, cleanReps := resolveCleanXPrompt(bm, reps, item.SourceAuthor)
+		if len(cleanReps) > 0 {
+			sourceText = "[主推文]\n" + bm + "\n\n[作者评论区补充]\n" + strings.Join(cleanReps, "\n\n")
+		} else {
+			sourceText = bm
+		}
+	}
+
 	sysPrompt := `你是手绘风「灵感库」的 AI 提示词整理专家。
-用户会粘贴一段从 X (Twitter)、小红书或网页抓取的真实内容（可能含英文推文、emoji、话题标签、求赞废话、中英混杂的生图提示词；有时主推文只发了效果图和「提示词在评论区 / Prompt below 👇」等引导语，真正的提示词在【作者评论区补充】中）。
-请严格忠实于原始内容（严禁凭空编造原文中不存在的场景或主体），若包含【作者评论区补充】，优先提取作者评论区中的完整生图提示词作为 prompt 并剥离主推文引导废话；输出合法 JSON（不要 markdown 代码块，不要解释文字），包含以下字段：
+用户会粘贴一段从 X (Twitter)、小红书或网页抓取的真实内容（可能含英文推文、晒图感叹、emoji、话题标签、求赞废话、广告链接、评论区闲聊，以及可能分布在【主推文】或【作者评论区补充】中的生图提示词）。
+请严格忠实于原始内容（严禁凭空编造原文中不存在的场景、主体或提示词），并严格遵守以下提取规则：
+1. **只留提示词，彻底剥离一切无关内容**：去掉晒图感叹、引导语（如“提示词在评论区👇 / GPT Image 2 on fire 🔥”）、hashtag、广告/外链，以及**所有评论区里作者回复网友的闲聊/致谢**（例如 "@xxx Thanks / 是的呢 / 多谢关注 / 哈哈 / 点个关注"）。
+2. **主推文与评论区综合判断**：如果真正的生图提示词就在【主推文】里，只提取主推文中的提示词并直接忽略无关评论；如果主推文只是引导语、真正提示词在【作者评论区补充】里，只提取评论区里的纯提示词并去掉引导语和闲聊。
+3. **没有提示词就明确说没有，绝不硬凑**：如果整段原始内容里根本不包含真正的生图提示词（只有晒图感叹、作品介绍、外链或评论区聊天），必须返回 "hasPrompt": false, "prompt": "", "promptZh": "", "slots": []，严禁把闲聊、推文感叹或标题硬凑成提示词！
+
+输出合法 JSON（不要 markdown 代码块，不要解释文字），包含以下字段：
 {
+  "hasPrompt": true,
   "title": "不超过22字的精准中文灵感标题",
-  "prompt": "剥离推文废话/emoji/hashtag后的纯净可执行生图提示词（若是英文提示词保留高质量英文；若本为中文保留高质量中文；尽量保留原文的 [变量] 或核心指令）",
-  "promptZh": "自然易读的中文完整提示词版本（方便中文用户阅读与改写）",
+  "prompt": "剥离一切推文废话/emoji/hashtag/评论闲聊后的纯净可执行生图提示词（若是英文提示词保留高质量英文；若本为中文保留高质量中文；无提示词时必须为空字符串 \"\"）",
+  "promptZh": "自然易读的中文完整提示词版本（无提示词时必须为空字符串 \"\"）",
   "slots": [
     {"key": "subject", "label": "主体", "defaultValue": "原提示词中的主体"},
     {"key": "scene", "label": "场景/氛围", "defaultValue": "原场景"}
   ],
   "folder": "",
   "tags": ["标签1", "标签2", "标签3"],
-  "suggestedStyle": "仅当原提示词明确属于手绘/水彩/插画且高度匹配下方编号时才填写如 FA-002；若原提示词为 3D/写实摄影/电影/通用外部风格，请务必留空字符串 \"\""
+  "suggestedStyle": "仅当原提示词明确属于手绘/水彩/插画且高度匹配下方编号时才填写如 FA-002；若原提示词为 3D/写实摄影/电影/通用外部风格或无提示词，请务必留空字符串 \"\""
 }
-要求：slots 提炼 1~4 个最值得用户「做同款」时替换的关键变量；tags 提炼 2~4 个简洁可复用的中文多维标签（如画风/题材/用途，2~5 字，不带#），避免造生僻词；folder 仅在提供了用户现有分组列表且高度匹配时填写精确分组名，否则留空字符串 ""。` + folderHint + styleHint
+要求：slots 仅在有提示词时提炼 1~4 个最值得用户「做同款」时替换的关键变量；tags 提炼 2~4 个简洁可复用的中文多维标签（如画风/题材/用途，2~5 字，不带#），避免造生僻词；folder 仅在提供了用户现有分组列表且高度匹配时填写精确分组名，否则留空字符串 ""。` + folderHint + styleHint
 
 	userPrompt := fmt.Sprintf("来源：%s\n作者：%s\n原标题：%s\n原始内容：\n%s",
 		firstStr(item.Source, "web"),
@@ -1702,6 +1721,7 @@ func (s *Server) organizeInspirationItem(ctx context.Context, item inspirationIt
 	}
 
 	var parsed struct {
+		HasPrompt      *bool             `json:"hasPrompt"`
 		Title          string            `json:"title"`
 		Prompt         string            `json:"prompt"`
 		PromptZh       string            `json:"promptZh"`
@@ -1718,14 +1738,32 @@ func (s *Server) organizeInspirationItem(ctx context.Context, item inspirationIt
 	if strings.TrimSpace(parsed.Title) != "" {
 		d.Title = strings.TrimSpace(parsed.Title)
 	}
-	if strings.TrimSpace(parsed.Prompt) != "" {
-		d.Prompt = strings.TrimSpace(parsed.Prompt)
-	}
-	if strings.TrimSpace(parsed.PromptZh) != "" {
-		d.PromptZh = strings.TrimSpace(parsed.PromptZh)
-	}
-	if len(parsed.Slots) > 0 {
-		d.Slots = parsed.Slots
+	noPrompt := parsed.HasPrompt != nil && !*parsed.HasPrompt
+	if noPrompt {
+		// Explicitly clear prompt when source has no actual image-generation prompt (#229).
+		d.Prompt = ""
+		d.PromptZh = ""
+		d.Slots = nil
+	} else {
+		cleanP := strings.TrimSpace(parsed.Prompt)
+		cleanZh := strings.TrimSpace(parsed.PromptZh)
+		if isXSource {
+			cleanP = stripXChatterBlocks(cleanP, item.SourceAuthor)
+			cleanZh = stripXChatterBlocks(cleanZh, item.SourceAuthor)
+		}
+		if cleanP != "" {
+			d.Prompt = cleanP
+		} else if parsed.HasPrompt != nil {
+			d.Prompt = ""
+		}
+		if cleanZh != "" {
+			d.PromptZh = cleanZh
+		} else if d.Prompt == "" {
+			d.PromptZh = ""
+		}
+		if len(parsed.Slots) > 0 && d.Prompt != "" {
+			d.Slots = parsed.Slots
+		}
 	}
 	if len(parsed.Tags) > 0 {
 		d.Tags = normalizeInspirationTags(parsed.Tags)

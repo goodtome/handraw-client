@@ -408,6 +408,30 @@ async function _fetchTweetAndAuthorRepliesViaBgTabImpl(sourceUrl, expectedAuthor
             const authorHandle = getHandle(mainArt) || wantAuthor;
             const wantNorm = normHandle(authorHandle || wantAuthor);
 
+            const isReplyingToOther = (art) => {
+              const tweetTextEl = art.querySelector('[data-testid="tweetText"]');
+              for (const el of art.querySelectorAll("div, span")) {
+                if (tweetTextEl && (el === tweetTextEl || tweetTextEl.contains(el) || el.contains(tweetTextEl))) continue;
+                if (isInsideQuoted(el, art)) continue;
+                const txt = (el.textContent || "").trim();
+                if (!txt || txt.length > 120) continue;
+                if (!/(?:Replying to|回复)\s+@/i.test(txt)) continue;
+                const handles = Array.from(txt.matchAll(/@([A-Za-z0-9_]{1,30})/g)).map((m) => m[1].toLowerCase());
+                if (handles.some((h) => !wantNorm || h !== wantNorm)) return true;
+              }
+              return false;
+            };
+            const isChatterReply = (txt) => {
+              const s = String(txt || "").trim();
+              if (!s || s.length < 6) return true;
+              const lm = s.match(/^@([A-Za-z0-9_]{1,30})\b/);
+              if (lm && (!wantNorm || lm[1].toLowerCase() !== wantNorm)) return true;
+              if (s.length <= 100 && !/(prompt|提示词|咒语|构图|光影|9:16|3:4|16:9|photorealistic|illustration|poster|portrait)/i.test(s)
+                  && /^(?:thanks|thank\s*you|thx|haha|lol|glad\s+you|welcome|cheers|谢谢|多谢|感谢|哈哈|是的呢|对的|不错|确实|点个关注)/i.test(s)) {
+                return true;
+              }
+              return false;
+            };
             let clickedExpand = expandSafe(mainArt);
             const authorReplyArts = [];
             let prevArt = mainArt;
@@ -417,6 +441,7 @@ async function _fetchTweetAndAuthorRepliesViaBgTabImpl(sourceUrl, expectedAuthor
               prevArt = cand;
               const h = getHandle(cand);
               if (wantNorm && normHandle(h) === wantNorm) {
+                if (isReplyingToOther(cand)) continue;
                 if (expandSafe(cand)) clickedExpand = true;
                 authorReplyArts.push(cand);
                 if (authorReplyArts.length >= 3) break;
@@ -432,7 +457,7 @@ async function _fetchTweetAndAuthorRepliesViaBgTabImpl(sourceUrl, expectedAuthor
             const replyUrls = [];
             for (const ra of authorReplyArts) {
               const t = readText(ra);
-              if (t && t.length >= 6 && !seen.has(t)) {
+              if (t && t.length >= 6 && !seen.has(t) && !isChatterReply(t)) {
                 seen.add(t);
                 replyTexts.push(t);
                 const rUrl = getCanonicalUrl(ra);

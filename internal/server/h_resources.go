@@ -554,6 +554,13 @@ func (s *Server) resRandom(w http.ResponseWriter, r *http.Request) (any, error) 
 	} else if len(p.Colors) > 0 {
 		out["color"] = p.Colors[rand.Intn(len(p.Colors))]
 	}
+	if v := q.Get("tone"); v != "" {
+		if t, ok := p.Tone(v); ok {
+			out["tone"] = t
+		}
+	} else if q.Get("noTone") == "" && len(p.Tones) > 0 && rand.Intn(2) > 0 {
+		out["tone"] = p.Tones[rand.Intn(len(p.Tones))]
+	}
 	return out, nil
 }
 

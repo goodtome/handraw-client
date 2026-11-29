@@ -155,11 +155,70 @@ const SOURCE_LABELS = {
   work: "历史作品",
 };
 
+const EXAMPLE_PROMPT_POOLS = {
+  "单图": [
+    "清晨阳光洒进窗台的手冲咖啡桌，温暖治愈的手绘风插画",
+    "雨后深夜仍在亮灯的街角旧书店，暖黄橱窗与撑伞行人",
+    "秋日午后阳台上晒太阳的橘猫与藤编躺椅，微风拂动绿植",
+    "雪夜热气腾腾的街边关东煮小摊，暖黄灯笼与归途旅人",
+    "藏在森林木屋里的手工作坊，木桌工具、干花与阳光光斑",
+    "夏日海边停着小蓝车的沿海公路，碎云天际与咸湿海风",
+    "摆满新鲜无花果和法棍的复古面包房长桌，手写黑板价目表",
+    "老城巷口修钟表的爷爷工作台，放大镜、齿轮与黄铜台灯",
+    "傍晚归港的小木船与晚霞湖面，芦苇摇曳、炊烟袅袅",
+    "满屋绿植的顶楼阳光玻璃花房，铁皮洒水壶与粗陶花盆",
+    "周末露营天幕下的手冲茶席与森林星空，温暖营地灯微光",
+    "复古火车站台等待发车的绿色车厢，藤编行李箱与秋日银杏叶",
+    "午后图书馆靠窗长桌，摊开的素描本、铅笔盒与橘子汽水",
+    "山间云海梯田旁的木头观景亭，晨雾散开与远山黛影",
+  ],
+  "多图": [
+    "画 4 张周末去菜市场买菜做饭的治愈日常手账，温暖生活气息",
+    "画 4 张打工人下班后的夜间充电仪式：散步、泡茶、读书、入眠",
+    "画 4 张四季茶饮风物图鉴：春樱气泡、夏瓜冰酿、秋桂拿铁、冬姜热饮",
+    "画 4 张新手居家绿植养护指南：挑盆配土、见干见湿、修剪换盆、温暖过冬",
+    "画 4 张猫咪的一天治愈日记：晨间伸懒腰、窗台盯飞鸟、午睡毛线团、夜间跑酷",
+    "画 4 张一人食周末早午餐步骤分解：烤吐司、煎流心蛋、拌油醋沙拉、装盘开动",
+    "画 4 张轻装短途旅行收纳清单：卷叠穿搭、洗漱分装、随身相机包、火车票手账",
+    "画 4 张城市骑行慢游路线分镜：清晨迎风出发、梧桐林荫道、转角咖啡停靠、日落返程",
+    "画 4 张书桌改造前后对比：清空杂物、分区收纳、绿植与台灯、深夜暖光氛围",
+    "画 4 张江南水乡一日漫游手账：早茶评弹、石桥摇橹船、蓝印花布小店、河畔灯影",
+    "画 4 张新手手冲咖啡 4 步图解：称豆研磨、温杯折滤纸、闷蒸分段注水、风味笔记",
+    "画 4 张冬日宅家幸福感清单：厚毛线袜、棉花糖热可可、白墙投影电影、香薰蜡烛",
+  ],
+  "海报": [
+    "做一张春日手作市集竖版海报，暖纸手绘插画质感",
+    "做一张独立咖啡馆「初夏冷萃节」竖版手绘风活动海报",
+    "做一张社区周末旧书交换与二手好物市集竖版宣传海报",
+    "做一张秋日森林音乐露营节手绘插画风竖版主题海报",
+    "做一张城市面包节「麦香慢生活」复古暖纸风主题海报",
+    "做一张美术馆「日常里的诗意」插画个展宣传竖版海报",
+    "做一张冬日热红酒与手作烘焙快闪店温馨治愈海报",
+    "做一张海岛夏日赶海与胶片摄影体验营清新竖版海报",
+    "做一张非遗陶艺体验工坊「捏一只自己的杯子」手绘风海报",
+    "做一张世界地球日「带上帆布袋去买菜」环保公益插画海报",
+    "做一张午夜书店「枕边故事夜读会」静谧暖灯氛围海报",
+    "做一张乡村稻田丰收季「秋风谷物市集」大地色手绘海报",
+  ],
+};
+
 const EXAMPLE_PROMPTS = [
-  { tag: "单图", text: "清晨阳光洒进窗台的手冲咖啡桌，温暖治愈的手绘风插画" },
-  { tag: "多图", text: "画 4 张周末去菜市场买菜做饭的治愈日常手账，温暖生活气息" },
-  { tag: "海报", text: "做一张春日手作市集竖版海报，暖纸手绘插画质感" },
+  { tag: "单图", text: EXAMPLE_PROMPT_POOLS["单图"][0] },
+  { tag: "多图", text: EXAMPLE_PROMPT_POOLS["多图"][0] },
+  { tag: "海报", text: EXAMPLE_PROMPT_POOLS["海报"][0] },
 ];
+
+export function pickRandomExamplePrompts(current = []) {
+  const curByTag = new Map(
+    (Array.isArray(current) ? current : []).map((it) => [it?.tag, String(it?.text || "").trim()])
+  );
+  return Object.entries(EXAMPLE_PROMPT_POOLS).map(([tag, pool]) => {
+    const prev = curByTag.get(tag) || "";
+    const candidates = pool.length > 1 ? pool.filter((txt) => txt !== prev) : pool;
+    const text = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
+    return { tag, text };
+  });
+}
 
 const DIRECT_EXAMPLE_PROMPTS = [
   { tag: "英文直出", text: "Cinematic editorial photograph of a sunlit Japanese kissaten coffee counter in Tokyo, pour-over glass carafe, warm morning rays, 35mm Kodak Portra 400 grain, shallow depth of field" },
@@ -298,6 +357,7 @@ export async function renderCreate(root, ctx, params = {}) {
     forkOf: "",
     forkTitle: "",
     draftInput: "",
+    examplePrompts: EXAMPLE_PROMPTS.map((x) => ({ ...x })),
     turns: [],
     activeTurnIndex: -1,
     selectedItemIndex: 0,
@@ -1435,16 +1495,21 @@ export async function renderCreate(root, ctx, params = {}) {
     const style2Obj = state.fusion && state.style2 ? styles.find((x) => x.number === state.style2) : null;
     const layoutObj = state.layout ? layouts.find((x) => x.id === state.layout) : null;
     const colorObj = state.color ? colors.find((x) => x.id === state.color) : null;
+    const toneObj = state.tone ? tones.find((x) => x.id === state.tone) : null;
 
     const previewChips = [
       styleObj && { img: styleObj.image ? packImg(styleObj.image) : "", label: `${styleObj.number} ${resourceName(styleObj)}` },
       style2Obj && { img: style2Obj.image ? packImg(style2Obj.image) : "", label: `+ ${style2Obj.number}` },
       layoutObj && { img: layoutObj.image ? packImg(layoutObj.image) : "", label: `${layoutObj.id} ${resourceName(layoutObj)}` },
       colorObj && { img: colorObj.image ? packImg(colorObj.image) : "", label: `${colorObj.id} ${resourceName(colorObj)}` },
+      toneObj && { img: toneObj.image ? packImg(toneObj.image) : "", label: `${toneObj.id} ${resourceName(toneObj)}` },
     ].filter(Boolean);
 
     const isDirect = Boolean(state.directPrompt);
-    const activeExamples = isDirect ? DIRECT_EXAMPLE_PROMPTS : EXAMPLE_PROMPTS;
+    const skillExamples = Array.isArray(state.examplePrompts) && state.examplePrompts.length === 3
+      ? state.examplePrompts
+      : EXAMPLE_PROMPTS;
+    const activeExamples = isDirect ? DIRECT_EXAMPLE_PROMPTS : skillExamples;
     const exampleRow = el("div", { class: "sc-example-prompts" },
       ...activeExamples.map((ex) => el("button", {
         type: "button",
@@ -1929,11 +1994,12 @@ export async function renderCreate(root, ctx, params = {}) {
       state.layout = rnd.layout?.id || "";
       state.color = rnd.color?.id || "";
       state.tone = rnd.tone?.id || "";
+      state.examplePrompts = pickRandomExamplePrompts(state.examplePrompts);
       syncLeftControls();
       renderSelectedSlot();
       if (!currentTurn()) renderOutput();
       session.persist();
-      toast(`已摇到：${state.style}${state.layout ? " + " + state.layout : ""}`);
+      toast(`已摇到：${state.style}${state.layout ? " + " + state.layout : ""}（主题已同步换新）`);
     } catch (e) { toast(e.message); }
   }
 

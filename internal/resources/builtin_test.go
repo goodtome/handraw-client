@@ -93,3 +93,48 @@ func TestEnsureBuiltinRespectsSignedManifestPack(t *testing.T) {
 		t.Fatalf("signed manifest pack must not report HasBuiltinMarker == true")
 	}
 }
+
+func TestEnsureBuiltinUpgradesLegacyDateManifestPack(t *testing.T) {
+	dir := t.TempDir()
+	refDir := filepath.Join(dir, "references")
+	if err := os.MkdirAll(refDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldSentinel := `[{"number":"FA-001","group":"FA Old / Old","generation_name":"LegacyOld"}]`
+	if err := os.WriteFile(filepath.Join(refDir, "styles.json"), []byte(oldSentinel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"version":"2026.11.17.1","files":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cachedImg := filepath.Join(dir, "images", "individual", "FA", "FA-002.webp")
+	if err := os.MkdirAll(filepath.Dir(cachedImg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachedImg, []byte("keep-me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := EnsureBuiltin(dir); err != nil {
+		t.Fatalf("EnsureBuiltin failed on legacy date manifest: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy manifest.json to be removed after upgrade")
+	}
+	if !HasBuiltinMarker(dir) {
+		t.Fatalf("expected HasBuiltinMarker == true after upgrading legacy date manifest")
+	}
+	p, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load after legacy upgrade failed: %v", err)
+	}
+	if _, ok := p.Style("FA-002"); !ok {
+		t.Fatalf("expected upgraded builtin pack to contain FA-002")
+	}
+	if _, ok := p.Style("FA-001"); ok {
+		t.Fatalf("expected legacy FA-001 to be replaced during upgrade")
+	}
+	if got, err := os.ReadFile(cachedImg); err != nil || string(got) != "keep-me" {
+		t.Fatalf("expected cached image preserved, got %q err=%v", string(got), err)
+	}
+}

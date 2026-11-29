@@ -200,22 +200,55 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 	// Extension galleries are installed on demand by the user from the Gallery
 	// Market (https://github.com/yang0/handraw-galleries) rather than auto-installed
 	// on startup (#122).
-	// Silent background private resource backup sync on startup (#220).
+	// Automatic background sync of website catalog (official/exclusive/community)
+	// and personal cloud styles/layouts on startup + every 10 minutes (#220, #236).
 	go func() {
+		runSyncPass := func(initial bool) {
+			if s.Site == nil {
+				return
+			}
+			st := settings.Get()
+			if st.AutoSyncResources {
+				cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				snap := s.communityCatalog(cctx, true)
+				minePulled := 0
+				if s.Site.LoggedIn() {
+					if mRes, mErr := s.syncResourcesInternal(cctx); mErr == nil {
+						if p, ok := mRes["pulled"].(int); ok {
+							minePulled = p
+						}
+					}
+				}
+				cancel()
+				if len(snap.Styles) > 0 || len(snap.Layouts) > 0 || len(snap.HiddenIDs) > 0 || minePulled > 0 {
+					s.Emit("resources_changed", map[string]any{
+						"communityStyles":  len(snap.Styles),
+						"communityLayouts": len(snap.Layouts),
+						"minePulled":       minePulled,
+					})
+				}
+			}
+			if initial && s.Site.LoggedIn() {
+				s.ScanEnabledAutoShareCategories()
+			}
+		}
 		t := time.NewTimer(5 * time.Second)
-		defer t.Stop()
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
 		}
-		if s.Site != nil && s.Site.LoggedIn() {
-			if settings.Get().AutoSyncResources {
-				cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-				_, _ = s.syncResourcesInternal(cctx)
-				cancel()
+		runSyncPass(true)
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runSyncPass(false)
 			}
-			s.ScanEnabledAutoShareCategories()
 		}
 	}()
 	// Background non-blocking check for built-in Handraw Skill updates.

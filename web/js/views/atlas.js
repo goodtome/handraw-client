@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, galleryImg, localImg, openURL, packImg, showModal, toast, toWebp } from "../api.js";
+import { api, clear, closeModal, copyText, el, galleryImg, localImg, onEvent, openURL, packImg, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import {
@@ -135,6 +135,40 @@ export async function renderAtlas(root, ctx, params = {}) {
     timer = setTimeout(() => { state.q = searchInput.value; drawContent(); }, 180);
   });
 
+  let manualSyncing = false;
+  const syncResourcesBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    "data-atlas-sync-resources": "1",
+    title: "立即从官网拉取最新画风、图型目录及个人云端画风/图型",
+    onClick: async () => {
+      if (manualSyncing) return;
+      manualSyncing = true;
+      syncResourcesBtn.disabled = true;
+      syncResourcesBtn.textContent = "⏳ 同步中…";
+      try {
+        const res = await api("POST", "/api/update/resources", {});
+        const parts = [];
+        if (res?.communityStyles || res?.communityLayouts) {
+          parts.push(`官网目录（${res.communityStyles || 0} 画风 / ${res.communityLayouts || 0} 图型）`);
+        }
+        if (res?.minePulled > 0) parts.push(`个人云端 ${res.minePulled} 条`);
+        if (res?.changed > 0) parts.push(`基础包 ${res.changed} 文件`);
+        if (res?.skillUpdated) parts.push("内置 Skill 已升级");
+        toast(parts.length ? `已更新：${parts.join("，")}` : "已是最新画风与图型");
+        await renderAtlas(root, ctx);
+      } catch (e) {
+        toast(e?.message || "同步画风与图型失败");
+      } finally {
+        manualSyncing = false;
+        if (syncResourcesBtn.isConnected) {
+          syncResourcesBtn.disabled = false;
+          syncResourcesBtn.textContent = "🔄 更新画风图型";
+        }
+      }
+    },
+  }, "🔄 更新画风图型");
+
   const extMarketBtn = el("button", {
     type: "button",
     class: "btn btn-sm atlas-market-btn",
@@ -171,11 +205,28 @@ export async function renderAtlas(root, ctx, params = {}) {
 
   root.appendChild(el("div", { class: "page-head atlas-head" },
     el("h1", { class: "page-title" }, "风格画廊"),
-    el("div", { class: "row atlas-toolbar" }, tabBar, searchInput, atlasAutoToggle ? atlasAutoToggle.el : null, quickCreateHeadBtn, extMarketBtn)
+    el("div", { class: "row atlas-toolbar" }, tabBar, searchInput, atlasAutoToggle ? atlasAutoToggle.el : null, quickCreateHeadBtn, syncResourcesBtn, extMarketBtn)
   ));
 
   const stage = el("div");
   root.appendChild(stage);
+
+  let eventRefreshTimer = null;
+  const unsubAtlasEvents = onEvent((msg) => {
+    if (!stage.isConnected) {
+      unsubAtlasEvents();
+      return;
+    }
+    if (manualSyncing) return;
+    if (msg?.type === "resources_changed" || msg?.type === "pack") {
+      clearTimeout(eventRefreshTimer);
+      eventRefreshTimer = setTimeout(() => {
+        if (stage.isConnected && !manualSyncing) {
+          renderAtlas(root, ctx);
+        }
+      }, 350);
+    }
+  });
 
   async function drawContent() {
     clear(stage);

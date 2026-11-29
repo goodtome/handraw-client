@@ -171,6 +171,14 @@ func (s *Server) resSummary(w http.ResponseWriter, r *http.Request) (any, error)
 					groups[idx].Count++
 				}
 			}
+		} else if st.Source == "official" {
+			if !packStyleCodes[code] {
+				extraRemoteStyles++
+				gc := strings.ToUpper(strings.TrimSpace(st.GroupCode))
+				if idx, ok := groupIdx[gc]; ok {
+					groups[idx].Count++
+				}
+			}
 		} else {
 			communityCount++
 			if !packStyleCodes[code] {
@@ -287,7 +295,7 @@ func (s *Server) resStyles(w http.ResponseWriter, r *http.Request) (any, error) 
 					continue
 				}
 			case "USR":
-				if st.Source == "exclusive" {
+				if st.Source == "exclusive" || st.Source == "official" {
 					continue
 				}
 			default:
@@ -306,6 +314,9 @@ func (s *Server) resStyles(w http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	for _, st := range p.Styles {
 		if overridden[strings.ToUpper(strings.TrimSpace(st.Number))] {
+			continue
+		}
+		if st.Source != "mine" && snap.isHidden(st.Number) {
 			continue
 		}
 		if group != "" && !strings.EqualFold(st.GroupCode, group) {
@@ -339,6 +350,10 @@ func (s *Server) resStyle(w http.ResponseWriter, r *http.Request) (any, error) {
 		return map[string]any{"style": st, "decision": promptDecision(s, p, model, st)}, nil
 	}
 	if cst, ok := s.findCommunityStyle(r.Context(), id); ok {
+		if !cst.PromptHidden && !cst.SiteModelOnly {
+			model := r.URL.Query().Get("model")
+			return map[string]any{"style": cst, "decision": promptDecision(s, p, model, cst)}, nil
+		}
 		return map[string]any{
 			"style": cst,
 			"decision": map[string]any{
@@ -425,8 +440,18 @@ func (s *Server) resLayouts(w http.ResponseWriter, r *http.Request) (any, error)
 	cat := r.URL.Query().Get("category")
 	out := []resources.Layout{}
 	snap := s.communityCatalog(r.Context(), false)
-	seen := map[string]bool{}
+	overridden := map[string]bool{}
 	own := s.ownCommunityAliases(snap)
+	for _, l := range snap.Layouts {
+		if local, ok := own.lookup("layout", l.ID); ok {
+			if _, has := p.Layout(local); has {
+				continue
+			}
+		}
+		if code := strings.ToUpper(strings.TrimSpace(l.ID)); code != "" {
+			overridden[code] = true
+		}
+	}
 	for _, l := range snap.Layouts {
 		// The user's own published layout is listed once, as the local copy (#170).
 		if local, ok := own.lookup("layout", l.ID); ok {
@@ -437,14 +462,16 @@ func (s *Server) resLayouts(w http.ResponseWriter, r *http.Request) (any, error)
 		if cat != "" && l.Category != cat {
 			continue
 		}
-		if !match(q, l.ID, l.Name, l.Description, l.Author, l.AuthorName) {
+		if !match(q, l.ID, l.Name, l.Description, l.PromptZh, l.Author, l.AuthorName) {
 			continue
 		}
-		seen[strings.ToUpper(l.ID)] = true
 		out = append(out, l)
 	}
 	for _, l := range p.Layouts {
-		if seen[strings.ToUpper(l.ID)] {
+		if overridden[strings.ToUpper(strings.TrimSpace(l.ID))] {
+			continue
+		}
+		if l.Source != "mine" && snap.isHidden(l.ID) {
 			continue
 		}
 		if cat != "" && l.Category != cat {

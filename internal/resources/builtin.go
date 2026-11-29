@@ -44,24 +44,50 @@ func HasBuiltinMarker(dir string) bool {
 	return err == nil
 }
 
+// isLegacyDateManifest reports whether manifestPath is a pre-v2 date-stamped
+// standalone pack (e.g. "2026.11.17.1") created before #212 decoupled client
+// reference packs. Such legacy manifests must be upgraded to the embedded v2+
+// reference pack instead of freezing the user's styles/layouts forever (#236).
+func isLegacyDateManifest(manifestPath string) bool {
+	b, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return false
+	}
+	var m builtinMeta
+	if json.Unmarshal(b, &m) != nil {
+		return false
+	}
+	v := strings.TrimPrefix(strings.TrimSpace(m.Version), "v")
+	if v == "" {
+		return false
+	}
+	first := strings.SplitN(v, ".", 2)[0]
+	n, err := strconv.Atoi(first)
+	return err == nil && n >= 2020 && n <= 2099
+}
+
 // EnsureBuiltin materializes the embedded official reference pack (styles,
 // layouts, colors, tones, capabilities, aliases, and layout prompts) into dir
 // when no resource pack is installed yet, and seamlessly upgrades older
-// builtin-seeded copies without disturbing cached images or signed packs (#178).
+// builtin-seeded copies (or legacy pre-v2 date-stamped manifests) without
+// disturbing cached images or newer signed packs (#178, #236).
 func EnsureBuiltin(dir string) error {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return errors.New("empty resource pack directory")
 	}
-	// Never overwrite a signed remote or bundled pack that carries manifest.json.
-	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
-		if _, err2 := os.Stat(filepath.Join(dir, "references", "styles.json")); err2 == nil {
-			return nil
+	manifestPath := filepath.Join(dir, "manifest.json")
+	stylesPath := filepath.Join(dir, "references", "styles.json")
+	// Never overwrite a non-legacy signed remote or bundled pack that carries manifest.json.
+	if _, err := os.Stat(manifestPath); err == nil {
+		if _, err2 := os.Stat(stylesPath); err2 == nil {
+			if !isLegacyDateManifest(manifestPath) {
+				return nil
+			}
 		}
 	}
 
 	embeddedVer := BuiltinVersion()
-	stylesPath := filepath.Join(dir, "references", "styles.json")
 	markerPath := filepath.Join(dir, "builtin_version.json")
 
 	if _, err := os.Stat(stylesPath); err == nil {
@@ -70,7 +96,7 @@ func EnsureBuiltin(dir string) error {
 			if json.Unmarshal(mb, &installed) == nil && compareBuiltinSemver(installed.Version, embeddedVer) >= 0 {
 				return nil
 			}
-		} else {
+		} else if !isLegacyDateManifest(manifestPath) {
 			// Existing non-builtin pack without manifest.json (e.g. user-placed pack): keep intact.
 			return nil
 		}
@@ -114,6 +140,9 @@ func EnsureBuiltin(dir string) error {
 		return err
 	}
 
+	if isLegacyDateManifest(manifestPath) {
+		_ = os.Remove(manifestPath)
+	}
 	metaBytes, _ := json.MarshalIndent(builtinMeta{Version: embeddedVer}, "", "  ")
 	return os.WriteFile(markerPath, append(metaBytes, '\n'), 0o644)
 }

@@ -1141,14 +1141,23 @@ func (s *Server) updateResources(w http.ResponseWriter, r *http.Request) (any, e
 			s.Emit("pack", map[string]any{"version": p.Version, "styles": len(p.Styles)})
 		}
 	}
-	// Always refresh online website exclusive/community style overrides alongside resource sync (#212).
+	// Always refresh online website catalog (official + exclusive + community + hidden) alongside resource sync (#212, #236).
 	s.invalidateCommunityCache()
 	catalogSnap := s.communityCatalog(r.Context(), true)
-	catalogSynced := len(catalogSnap.Styles) > 0 || len(catalogSnap.Layouts) > 0
-	if catalogSynced {
+	catalogSynced := len(catalogSnap.Styles) > 0 || len(catalogSnap.Layouts) > 0 || len(catalogSnap.HiddenIDs) > 0
+	minePulled := 0
+	if s.Site != nil && s.Site.LoggedIn() {
+		if mRes, mErr := s.syncResourcesInternal(r.Context()); mErr == nil {
+			if pulled, ok := mRes["pulled"].(int); ok {
+				minePulled = pulled
+			}
+		}
+	}
+	if catalogSynced || minePulled > 0 {
 		s.Emit("resources_changed", map[string]any{
 			"communityStyles":  len(catalogSnap.Styles),
 			"communityLayouts": len(catalogSnap.Layouts),
+			"minePulled":       minePulled,
 		})
 	}
 	skillUpdated := false
@@ -1160,16 +1169,19 @@ func (s *Server) updateResources(w http.ResponseWriter, r *http.Request) (any, e
 			s.Emit("skills", map[string]any{"updated": true, "changed": true, "id": sk.ID, "version": sk.Version})
 		}
 	}
-	if planErr != nil && !catalogSynced && !skillUpdated {
+	if planErr != nil && !catalogSynced && !skillUpdated && minePulled == 0 {
 		return nil, &apiError{Status: http.StatusBadGateway, Code: "resource_sync_unavailable", Msg: "暂时无法连接资源同步服务，请检查网络后重试"}
 	}
 	out := map[string]any{
-		"updated":       resChanged > 0 || skillUpdated || catalogSynced,
-		"changed":       resChanged,
-		"catalogSynced": catalogSynced,
-		"skillUpdated":  skillUpdated,
-		"skillVersion":  skillVersion,
-		"status":        s.Updater.Status(),
+		"updated":          resChanged > 0 || skillUpdated || catalogSynced || minePulled > 0,
+		"changed":          resChanged,
+		"catalogSynced":    catalogSynced,
+		"communityStyles":  len(catalogSnap.Styles),
+		"communityLayouts": len(catalogSnap.Layouts),
+		"minePulled":       minePulled,
+		"skillUpdated":     skillUpdated,
+		"skillVersion":     skillVersion,
+		"status":           s.Updater.Status(),
 	}
 	if planErr != nil {
 		out["resourceNote"] = "已同步官网最新画风目录（内置基础资源包随客户端版本更新）"

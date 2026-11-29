@@ -24,8 +24,10 @@ type communityRemoteItem struct {
 	Kind          string `json:"kind"`
 	SourceType    string `json:"sourceType"`
 	Group         string `json:"group"`
+	Category      string `json:"category"`
 	Name          string `json:"name"`
 	Description   string `json:"description"`
+	Definition    string `json:"definition"`
 	Image         string `json:"image"`
 	Author        string `json:"author"`
 	AuthorName    string `json:"authorName"`
@@ -39,8 +41,22 @@ type communityRemoteItem struct {
 }
 
 type communityCatalogSnapshot struct {
-	Styles  []resources.Style  `json:"styles"`
-	Layouts []resources.Layout `json:"layouts"`
+	Styles    []resources.Style  `json:"styles"`
+	Layouts   []resources.Layout `json:"layouts"`
+	HiddenIDs []string           `json:"hiddenIds,omitempty"`
+}
+
+func (s communityCatalogSnapshot) isHidden(code string) bool {
+	u := strings.ToUpper(strings.TrimSpace(code))
+	if u == "" || len(s.HiddenIDs) == 0 {
+		return false
+	}
+	for _, h := range s.HiddenIDs {
+		if strings.EqualFold(strings.TrimSpace(h), u) {
+			return true
+		}
+	}
+	return false
 }
 
 type protectedResourceMeta struct {
@@ -124,17 +140,22 @@ func (s *Server) invalidateCommunityCache() {
 
 func sanitizePublicCommunitySnapshot(snap communityCatalogSnapshot) communityCatalogSnapshot {
 	out := communityCatalogSnapshot{
-		Styles:  make([]resources.Style, 0, len(snap.Styles)),
-		Layouts: make([]resources.Layout, 0, len(snap.Layouts)),
+		Styles:    make([]resources.Style, 0, len(snap.Styles)),
+		Layouts:   make([]resources.Layout, 0, len(snap.Layouts)),
+		HiddenIDs: append([]string(nil), snap.HiddenIDs...),
 	}
 	for _, st := range snap.Styles {
-		st.Unlocked = false
+		if st.Source != "official" {
+			st.Unlocked = false
+		}
 		st.IsMine = false
 		st.PersonalResourceID = ""
 		out.Styles = append(out.Styles, st)
 	}
 	for _, l := range snap.Layouts {
-		l.Unlocked = false
+		if l.Source != "official" {
+			l.Unlocked = false
+		}
 		l.IsMine = false
 		l.PersonalResourceID = ""
 		out.Layouts = append(out.Layouts, l)
@@ -177,11 +198,13 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 		}
 	}
 
-	fetchCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	var resp struct {
-		OK    bool                  `json:"ok"`
-		Items []communityRemoteItem `json:"items"`
+		OK            bool                  `json:"ok"`
+		Items         []communityRemoteItem `json:"items"`
+		OfficialItems []communityRemoteItem `json:"officialItems"`
+		HiddenIDs     []string              `json:"hiddenIds"`
 	}
 	var err error
 	loggedIn := s.Site.LoggedIn()
@@ -200,6 +223,9 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 		var boot struct {
 			CommunityResources []communityRemoteItem `json:"communityResources"`
 			ExclusiveResources []communityRemoteItem `json:"exclusiveResources"`
+			OfficialResources  []communityRemoteItem `json:"officialResources"`
+			OfficialOverrides  []communityRemoteItem `json:"officialOverrides"`
+			HiddenCatalogIds   []string              `json:"hiddenCatalogIds"`
 			UnlockedIds        []string              `json:"unlockedIds"`
 			User               struct {
 				Username string `json:"username"`
@@ -240,41 +266,67 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 			it.SiteModelOnly = true
 			resp.Items = append(resp.Items, it)
 		}
+		resp.OfficialItems = append(resp.OfficialItems, boot.OfficialResources...)
+		resp.OfficialItems = append(resp.OfficialItems, boot.OfficialOverrides...)
+		resp.HiddenIDs = append(resp.HiddenIDs, boot.HiddenCatalogIds...)
 	}
 
 	snap := communityCatalogSnapshot{
-		Styles:  make([]resources.Style, 0),
-		Layouts: make([]resources.Layout, 0),
+		Styles:    make([]resources.Style, 0),
+		Layouts:   make([]resources.Layout, 0),
+		HiddenIDs: make([]string, 0, len(resp.HiddenIDs)),
 	}
-	for _, it := range resp.Items {
+	seenHidden := map[string]bool{}
+	for _, h := range resp.HiddenIDs {
+		u := strings.ToUpper(strings.TrimSpace(h))
+		if u != "" && !seenHidden[u] {
+			seenHidden[u] = true
+			snap.HiddenIDs = append(snap.HiddenIDs, u)
+		}
+	}
+	appendRemoteItem := func(it communityRemoteItem, isOfficial bool) {
 		code := strings.TrimSpace(firstStr(it.Code, it.ID))
 		if code == "" {
-			continue
+			return
 		}
 		src := firstStr(strings.TrimSpace(it.SourceType), "community")
+		if isOfficial {
+			src = "official"
+		}
 		cost := it.UnlockCost
 		if src == "community" && cost < 1 {
 			cost = 1
 		}
+		isFreeOfficial := isOfficial && !it.PromptHidden && cost <= 0
 		imgURL := communityThumbProxyURL(it.Image)
 		if it.Kind == "layout" {
+			cat := "community"
+			if isOfficial {
+				cat = firstStr(strings.TrimSpace(it.Category), strings.TrimSpace(it.Group), "social_card")
+			} else if strings.TrimSpace(it.Category) != "" {
+				cat = strings.TrimSpace(it.Category)
+			}
+			promptZh := ""
+			if isFreeOfficial {
+				promptZh = strings.TrimSpace(firstStr(it.Definition, it.Description))
+			}
 			snap.Layouts = append(snap.Layouts, resources.Layout{
 				ID:                 code,
-				Category:           "community",
+				Category:           cat,
 				Name:               firstStr(it.Name, code),
 				Image:              imgURL,
 				RemoteImageURL:     strings.TrimSpace(it.Image),
 				Description:        strings.TrimSpace(it.Description),
-				PromptZh:           "", // NEVER store or expose community prompts (#162)
+				PromptZh:           promptZh, // NEVER store or expose protected prompts (#162, #236)
 				PromptEn:           "",
 				Author:             strings.TrimSpace(it.Author),
 				AuthorName:         firstStr(strings.TrimSpace(it.AuthorName), strings.TrimSpace(it.Author)),
 				Source:             src,
 				UnlockCost:         cost,
-				Unlocked:           it.Unlocked || it.IsMine,
+				Unlocked:           isFreeOfficial || it.Unlocked || it.IsMine,
 				IsMine:             it.IsMine,
-				PromptHidden:       true,
-				SiteModelOnly:      true,
+				PromptHidden:       !isFreeOfficial,
+				SiteModelOnly:      !isFreeOfficial,
 				PersonalResourceID: strings.TrimSpace(it.PersonalResourceID),
 			})
 		} else {
@@ -282,8 +334,12 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 			groupCode := "USR"
 			groupZh := "社区共享"
 			groupEn := "Community"
-			if src == "exclusive" {
+			if src == "exclusive" || isOfficial {
 				group, groupCode, groupZh, groupEn = parseExclusiveStyleGroup(it.Group, code)
+			}
+			traits := ""
+			if isFreeOfficial {
+				traits = strings.TrimSpace(firstStr(it.Definition, it.Description))
 			}
 			snap.Styles = append(snap.Styles, resources.Style{
 				Number:             code,
@@ -294,7 +350,7 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 				GenerationName:     firstStr(it.Name, code),
 				NameZh:             firstStr(it.Name, code),
 				Description:        strings.TrimSpace(it.Description),
-				Traits:             "", // NEVER store or expose community prompts (#162)
+				Traits:             traits, // NEVER store or expose protected prompts (#162, #236)
 				TraitsEn:           "",
 				Image:              imgURL,
 				RemoteImageURL:     strings.TrimSpace(it.Image),
@@ -302,23 +358,29 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 				AuthorName:         firstStr(strings.TrimSpace(it.AuthorName), strings.TrimSpace(it.Author)),
 				Source:             src,
 				UnlockCost:         cost,
-				Unlocked:           it.Unlocked || it.IsMine,
+				Unlocked:           isFreeOfficial || it.Unlocked || it.IsMine,
 				IsMine:             it.IsMine,
-				PromptHidden:       true,
-				SiteModelOnly:      true,
+				PromptHidden:       !isFreeOfficial,
+				SiteModelOnly:      !isFreeOfficial,
 				PersonalResourceID: strings.TrimSpace(it.PersonalResourceID),
 			})
 		}
+	}
+	for _, it := range resp.Items {
+		appendRemoteItem(it, false)
+	}
+	for _, it := range resp.OfficialItems {
+		appendRemoteItem(it, true)
 	}
 	if !unauthFallback {
 		if b, err := json.Marshal(snap); err == nil {
 			s.setMarketCache(cacheKey, b)
 		}
-		if s.DB != nil && (len(snap.Styles) > 0 || len(snap.Layouts) > 0) {
+		if s.DB != nil && (len(snap.Styles) > 0 || len(snap.Layouts) > 0 || len(snap.HiddenIDs) > 0) {
 			_ = s.DB.SetKV(kvKey, snap)
 			_ = s.DB.SetKV(publicKVKey, sanitizePublicCommunitySnapshot(snap))
 		}
-	} else if s.DB != nil && (len(snap.Styles) > 0 || len(snap.Layouts) > 0) {
+	} else if s.DB != nil && (len(snap.Styles) > 0 || len(snap.Layouts) > 0 || len(snap.HiddenIDs) > 0) {
 		_ = s.DB.SetKV(publicKVKey, sanitizePublicCommunitySnapshot(snap))
 	}
 	return snap

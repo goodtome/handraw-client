@@ -142,3 +142,98 @@ func TestOfficialCatalogOverridesHiddenAndManualUpdate(t *testing.T) {
 		t.Fatalf("expected manual update to pull newly added website layout SC-999, got: %s", rrLayouts2.Body.String())
 	}
 }
+
+func TestWebCatalogJSONMergesNewOfficialStyleWithoutDowngradingExclusive(t *testing.T) {
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/community/resources":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"items": []map[string]any{
+					{
+						"code":          "FA-001",
+						"kind":          "style",
+						"sourceType":    "exclusive",
+						"group":         "FA 国际社论幽默 / Editorial",
+						"name":          "松散黑线冷幽默涂鸦",
+						"unlockCost":    5,
+						"unlocked":      false,
+						"promptHidden":  true,
+						"siteModelOnly": true,
+					},
+				},
+			})
+		case "/data/catalog.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": 1,
+				"resources": []map[string]any{
+					{
+						"id":          "FA-001",
+						"kind":        "style",
+						"name":        "Playful Deadpan Doodle",
+						"group":       "FA 国际社论幽默 / Editorial",
+						"description": "should not downgrade exclusive FA-001",
+						"image":       "/images/individual/FA/FA-001.webp",
+					},
+					{
+						"id":          "FG-026",
+						"kind":        "style",
+						"name":        "Japanese Pop Sticker Anime Poster",
+						"group":       "FG 动漫和赛璐璐 / Anime",
+						"description": "日系波普动漫海报插画、满版构图、高饱和赛璐璐平涂",
+						"image":       "/images/individual/FG/FG-026.webp",
+					},
+					{
+						"id":          "SC-777",
+						"kind":        "layout",
+						"name":        "网站新增图型777",
+						"group":       "social-card",
+						"description": "网站 catalog.json 新增图型",
+						"image":       "/images/layouts/social-cards/SC-777.webp",
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockSite.Close()
+
+	srv, _ := setupTestServer(t, mockSite.URL)
+	srv.Site = site.NewWithBase(mockSite.URL, "test")
+	h := srv.Handler()
+
+	// FG-026 from /data/catalog.json must appear free & unlocked under group FG.
+	rrFG := doReq(t, h, srv.Token, http.MethodGet, "/api/resources/styles?q=FG-026", nil)
+	if rrFG.Code != 200 {
+		t.Fatalf("GET FG-026 failed: %d %s", rrFG.Code, rrFG.Body.String())
+	}
+	var fgResp struct {
+		Items []resources.Style `json:"items"`
+	}
+	if err := json.Unmarshal(rrFG.Body.Bytes(), &fgResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(fgResp.Items) != 1 || fgResp.Items[0].Number != "FG-026" || fgResp.Items[0].Source != "official" || !fgResp.Items[0].Unlocked || fgResp.Items[0].PromptHidden {
+		t.Fatalf("expected FG-026 merged as free official style, got %+v", fgResp.Items)
+	}
+	if !strings.Contains(fgResp.Items[0].Traits, "日系波普动漫海报插画") {
+		t.Fatalf("expected FG-026 traits hydrated from catalog.json description, got %q", fgResp.Items[0].Traits)
+	}
+
+	// FA-001 must remain exclusive & locked (never downgraded by /data/catalog.json).
+	rrFA := doReq(t, h, srv.Token, http.MethodGet, "/api/resources/styles?q=FA-001", nil)
+	var faResp struct {
+		Items []resources.Style `json:"items"`
+	}
+	_ = json.Unmarshal(rrFA.Body.Bytes(), &faResp)
+	if len(faResp.Items) != 1 || faResp.Items[0].Source != "exclusive" || faResp.Items[0].Unlocked || !faResp.Items[0].PromptHidden {
+		t.Fatalf("expected FA-001 to remain protected exclusive, got %+v", faResp.Items)
+	}
+
+	// SC-777 layout from /data/catalog.json must also appear free & unlocked.
+	rrLay := doReq(t, h, srv.Token, http.MethodGet, "/api/resources/layouts?q=SC-777", nil)
+	if !strings.Contains(rrLay.Body.String(), "网站新增图型777") {
+		t.Fatalf("expected SC-777 layout merged from catalog.json, got %s", rrLay.Body.String())
+	}
+}

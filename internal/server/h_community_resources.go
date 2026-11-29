@@ -302,7 +302,7 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 		if it.Kind == "layout" {
 			cat := "community"
 			if isOfficial {
-				cat = firstStr(strings.TrimSpace(it.Category), strings.TrimSpace(it.Group), "social_card")
+				cat = strings.ReplaceAll(firstStr(strings.TrimSpace(it.Category), strings.TrimSpace(it.Group), "social_card"), "-", "_")
 			} else if strings.TrimSpace(it.Category) != "" {
 				cat = strings.TrimSpace(it.Category)
 			}
@@ -366,11 +366,57 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 			})
 		}
 	}
+	seenCode := map[string]bool{}
 	for _, it := range resp.Items {
+		code := strings.ToUpper(strings.TrimSpace(firstStr(it.Code, it.ID)))
+		if code != "" {
+			seenCode[code] = true
+		}
 		appendRemoteItem(it, false)
 	}
 	for _, it := range resp.OfficialItems {
+		code := strings.ToUpper(strings.TrimSpace(firstStr(it.Code, it.ID)))
+		if code != "" {
+			seenCode[code] = true
+		}
 		appendRemoteItem(it, true)
+	}
+
+	// Best-effort sync of newly added official styles/layouts from website /data/catalog.json (#236).
+	// Never downgrades exclusive/community items (checked via seenCode) or unhides hiddenIds,
+	// and preserves richer local bundled definitions for codes already present in the local pack.
+	var webCat struct {
+		Resources []communityRemoteItem `json:"resources"`
+	}
+	if catErr := s.Site.Public(fetchCtx, http.MethodGet, "/data/catalog.json", nil, &webCat); catErr == nil && len(webCat.Resources) > 0 {
+		p := s.Pack()
+		for _, it := range webCat.Resources {
+			if it.Kind != "style" && it.Kind != "layout" {
+				continue
+			}
+			code := strings.ToUpper(strings.TrimSpace(firstStr(it.Code, it.ID)))
+			if code == "" || seenCode[code] || seenHidden[code] {
+				continue
+			}
+			if p != nil {
+				if it.Kind == "style" {
+					if _, has := p.Style(code); has {
+						continue
+					}
+				} else if it.Kind == "layout" {
+					if _, has := p.Layout(code); has {
+						continue
+					}
+				}
+			}
+			seenCode[code] = true
+			it.SourceType = "official"
+			it.UnlockCost = 0
+			it.PromptHidden = false
+			it.SiteModelOnly = false
+			it.Unlocked = true
+			appendRemoteItem(it, true)
+		}
 	}
 	if !unauthFallback {
 		if b, err := json.Marshal(snap); err == nil {

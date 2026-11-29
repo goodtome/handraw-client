@@ -1,4 +1,4 @@
-import { api, clear, el, onEvent, openURL, toast } from "./api.js";
+import { api, clear, closeModal, el, onEvent, openURL, showModal, toast } from "./api.js";
 
 export const WORK_PRICE_TIERS = [1, 2, 3, 5, 10, 20];
 export const INSP_PRICE_PRESETS = [1, 2, 3, 5, 10, 20];
@@ -222,24 +222,17 @@ export function renderAutoShareTopbar(btnEl, popEl, snap, opts = {}) {
   const failedItems = items.filter((x) => x.status === "failed");
   const activeCount = pendingItems.length;
   const enabledCats = [cfg.works.enabled, cfg.inspirations.enabled, cfg.styles.enabled, cfg.layouts.enabled].filter(Boolean).length;
+  const isAnyAutoOn = cfg.enabled && enabledCats > 0;
 
-  const shouldShow = cfg.enabled || items.length > 0;
-  btnEl.classList.toggle("hidden", !shouldShow);
-  if (!shouldShow) {
-    if (typeof popEl.hidePopover === "function") {
-      try { popEl.hidePopover(); } catch {}
-    }
-    clear(popEl);
-    return;
-  }
-
+  btnEl.classList.remove("hidden");
   btnEl.classList.toggle("is-active", activeCount > 0);
+  btnEl.classList.toggle("is-on", isAnyAutoOn && activeCount === 0 && failedItems.length === 0);
   btnEl.classList.toggle("has-error", activeCount === 0 && failedItems.length > 0);
-  btnEl.classList.toggle("is-idle", !cfg.enabled && activeCount === 0 && failedItems.length === 0);
+  btnEl.classList.toggle("is-idle", !isAnyAutoOn && activeCount === 0 && failedItems.length === 0);
 
   clear(btnEl);
   const ico = el("span", { class: "as-top-ico", "aria-hidden": "true" }, "☁");
-  let label = "自动同步";
+  let label = "同步";
   if (activeCount > 0) {
     const firstPending = pendingItems.find((x) => x.status === "pending" && x.scheduledAt);
     if (firstPending) {
@@ -249,11 +242,11 @@ export function renderAutoShareTopbar(btnEl, popEl, snap, opts = {}) {
       label = `同步中 ${activeCount}`;
     }
   } else if (failedItems.length > 0) {
-    label = `同步失败 ${failedItems.length}`;
-  } else if (cfg.enabled) {
-    label = enabledCats > 0 ? `自动同步 · ${enabledCats}类` : "自动同步";
+    label = `同步异常 ${failedItems.length}`;
+  } else if (isAnyAutoOn) {
+    label = `自动同步 · ${enabledCats}类`;
   } else {
-    label = "同步记录";
+    label = "自动同步";
   }
 
   btnEl.append(
@@ -261,11 +254,13 @@ export function renderAutoShareTopbar(btnEl, popEl, snap, opts = {}) {
     el("span", { class: "as-top-label" }, label),
     activeCount > 0
       ? el("span", { class: "as-top-dot is-pending", "aria-hidden": "true" })
-      : (failedItems.length > 0 ? el("span", { class: "as-top-dot is-failed", "aria-hidden": "true" }) : null)
+      : (failedItems.length > 0
+        ? el("span", { class: "as-top-dot is-failed", "aria-hidden": "true" })
+        : (isAnyAutoOn ? el("span", { class: "as-top-dot is-ok", "aria-hidden": "true" }) : null))
   );
-  btnEl.title = cfg.enabled
-    ? `自动分享已开启（${formatDelayShort(cfg.delaySeconds)}发布，点击查看透明同步队列）`
-    : "查看最近自动分享队列记录";
+  btnEl.title = isAnyAutoOn
+    ? `已开启 ${enabledCats} 类自动同步（${formatDelayShort(cfg.delaySeconds)}发布，点击查看透明同步队列）`
+    : "自动同步当前未开启（点击查看队列或前往设置，各栏目页头也可一键开关）";
 
   renderAutoSharePopoverBody(popEl, snap, opts);
 }
@@ -284,11 +279,16 @@ function renderAutoSharePopoverBody(popEl, snap, opts = {}) {
     opts.onOpenSettings?.();
   };
 
+  const enabledList = ["work", "inspiration", "style", "layout"]
+    .map((k) => ({ meta: CATEGORY_META[k], cat: cfg[CATEGORY_META[k].key] }))
+    .filter((x) => x.cat.enabled);
+  const isAnyAutoOn = cfg.enabled && enabledList.length > 0;
+
   const head = el("div", { class: "as-pop-head" },
     el("div", { class: "as-pop-title-wrap" },
-      el("strong", { class: "as-pop-title" }, "自动分享看板"),
-      el("span", { class: `as-status-pill ${cfg.enabled ? "is-on" : ""}` },
-        cfg.enabled ? `已开启 · ${cfg.delaySeconds === 0 ? "立即" : `${cfg.delaySeconds}s缓冲`}` : "已关闭"
+      el("strong", { class: "as-pop-title" }, "自动同步队列"),
+      el("span", { class: `as-status-pill ${isAnyAutoOn ? "is-on" : ""}` },
+        isAnyAutoOn ? `${cfg.delaySeconds === 0 ? "立即" : `${cfg.delaySeconds}s缓冲`}` : "未开启"
       )
     ),
     el("div", { class: "as-pop-head-actions" },
@@ -303,22 +303,16 @@ function renderAutoSharePopoverBody(popEl, snap, opts = {}) {
           } catch (e) { toast(e.message || "清空失败"); }
         },
       }, "清空记录") : null,
-      el("button", { type: "button", class: "btn btn-sm", onClick: goSettings }, "定价设置")
+      el("button", { type: "button", class: "btn btn-sm", onClick: goSettings }, "全局规则")
     )
   );
 
   // Compact active pricing summary strip
-  const enabledList = ["work", "inspiration", "style", "layout"]
-    .map((k) => ({ meta: CATEGORY_META[k], cat: cfg[CATEGORY_META[k].key] }))
-    .filter((x) => x.cat.enabled);
-
-  const summaryStrip = cfg.enabled
+  const summaryStrip = isAnyAutoOn
     ? el("div", { class: "as-pop-summary" },
-        enabledList.length > 0
-          ? enabledList.map(({ meta, cat }) =>
-              el("span", { class: "as-pop-chip" }, `${meta.icon} ${meta.title} ${cat.defaultPrice}积分`)
-            )
-          : el("span", { class: "muted", style: { fontSize: "12px" } }, "总开关已开启，但尚未勾选自动同步的类别"),
+        ...enabledList.map(({ meta, cat }) =>
+          el("span", { class: "as-pop-chip" }, `${meta.icon} ${meta.title} ${cat.defaultPrice}分`)
+        ),
         cfg.skipWithRefs
           ? el("span", { class: "as-pop-guard", title: "上传参考图或改图模式的作品默认跳过自动发布" }, "🔒 含参考图跳过")
           : null
@@ -329,11 +323,11 @@ function renderAutoSharePopoverBody(popEl, snap, opts = {}) {
   if (!items.length) {
     listWrap.appendChild(el("div", { class: "as-pop-empty" },
       el("div", { class: "as-pop-empty-ico", "aria-hidden": "true" }, "☁"),
-      el("strong", null, cfg.enabled ? "暂无同步记录" : "自动分享当前已关闭"),
+      el("strong", null, isAnyAutoOn ? "暂无同步记录" : "尚未开启自动同步"),
       el("span", { class: "muted" },
-        cfg.enabled
-          ? "新生成的作品、灵感或带封面画风/图型会进入缓冲队列，每一条去向都清晰可见。"
-          : "可在「设置 → 自动分享与默认定价」中开启并设置各品类默认积分。"
+        isAnyAutoOn
+          ? "新创作的作品、灵感或带封面画风/图型会先进入缓冲倒计时，每条去向都在这里清晰可见。"
+          : "可在「作品中心 / 灵感库 / 风格画廊」页头一键开启并选择默认积分，或点右上角「全局规则」统一配置。"
       )
     ));
   } else {
@@ -818,18 +812,6 @@ export function createAutoShareMicroPill({
     );
 
     wrap.appendChild(toggleBtn);
-    if (!localSkip && onOpenSettings) {
-      wrap.appendChild(el("button", {
-        type: "button",
-        class: "as-micro-gear",
-        title: "修改自动分享默认定价与缓冲时间",
-        "aria-label": "修改自动分享默认定价",
-        onClick: (ev) => {
-          ev.stopPropagation();
-          onOpenSettings();
-        },
-      }, "⚙"));
-    }
   };
 
   unsub = subscribeAutoShare(render);
@@ -954,5 +936,238 @@ export function createAutoShareTargetRibbon(targetId) {
 
   unsub = subscribeAutoShare(render);
   render(getAutoShareSnapshot());
+  return { el: wrap, destroy: unsub };
+}
+
+/**
+ * Compact warm-paper dialog to pick default points when turning ON a category's
+ * auto-sync (or adjusting its default price while already ON).
+ */
+export function openCategoryPriceDialog(kind, { mode = "enable", onOpenSettings } = {}) {
+  const meta = CATEGORY_META[kind];
+  if (!meta) return;
+  const snap = getAutoShareSnapshot();
+  const cfg = normalizeAutoShareConfig(snap.config);
+  let selectedPrice = categoryDefaultPrice(cfg, kind);
+
+  const earnEl = el("span", { class: "as-cat-earn" }, "");
+  const pillsWrap = el("div", { class: "as-price-pills as-dialog-pills" });
+  const submitBtn = el("button", { type: "button", class: "btn btn-primary" }, "");
+
+  let customIn = null;
+  const syncUI = () => {
+    earnEl.textContent = `售出约得 +${creatorNetPoints(selectedPrice)} 积分 (80%)`;
+    pillsWrap.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("is-active", Number(b.dataset.price) === selectedPrice);
+    });
+    if (customIn && Number(customIn.value) !== selectedPrice) {
+      customIn.value = String(selectedPrice);
+    }
+    submitBtn.textContent = mode === "reprice"
+      ? `保存默认价（${selectedPrice} 积分）`
+      : `开启自动同步（${selectedPrice} 积分）`;
+  };
+
+  for (const tier of meta.tiers) {
+    const label = tier === meta.defaultPrice ? `${tier} 积分 (推荐)` : `${tier} 积分`;
+    pillsWrap.appendChild(el("button", {
+      type: "button",
+      class: "as-price-pill as-dialog-pill",
+      dataset: { price: String(tier) },
+      onClick: () => {
+        selectedPrice = tier;
+        syncUI();
+      },
+    }, label));
+  }
+
+  let customRow = null;
+  if (!meta.fixedTiers) {
+    customIn = el("input", {
+      type: "number",
+      class: "input as-price-custom",
+      min: String(meta.min),
+      max: String(meta.max),
+      step: "1",
+      value: String(selectedPrice),
+      "aria-label": `${meta.title}自定义默认积分`,
+    });
+    customIn.addEventListener("input", () => {
+      const v = Math.trunc(Number(customIn.value));
+      if (Number.isFinite(v) && v >= meta.min && v <= meta.max) {
+        selectedPrice = v;
+        syncUI();
+      }
+    });
+    customRow = el("label", { class: "as-custom-wrap" },
+      el("span", { class: "muted" }, `自定义 (${meta.min}~${meta.max})：`),
+      customIn,
+      el("span", { class: "muted" }, "积分")
+    );
+  }
+
+  submitBtn.addEventListener("click", async () => {
+    if (!meta.fixedTiers && customIn) {
+      const v = Math.trunc(Number(customIn.value));
+      if (!Number.isFinite(v) || v < meta.min || v > meta.max) {
+        return toast(`${meta.title}积分须在 ${meta.min}~${meta.max} 之间`);
+      }
+      selectedPrice = v;
+    }
+    submitBtn.disabled = true;
+    const prev = submitBtn.textContent;
+    submitBtn.textContent = "保存中…";
+    try {
+      const patch = {
+        enabled: true,
+        [meta.key]: { enabled: true, defaultPrice: selectedPrice },
+      };
+      const res = await api("PATCH", "/api/settings", { autoShare: patch });
+      if (res?.settings?.autoShare) {
+        applySnapshot({ ...getAutoShareSnapshot(), config: res.settings.autoShare, serverNow: Date.now() });
+      }
+      closeModal();
+      toast(mode === "reprice"
+        ? `${meta.title}默认同步价已更新为 ${selectedPrice} 积分`
+        : `已开启${meta.title}自动同步（默认 ${selectedPrice} 积分）`);
+    } catch (e) {
+      toast(e.message || "保存失败");
+      submitBtn.disabled = false;
+      submitBtn.textContent = prev;
+    }
+  });
+
+  syncUI();
+
+  const safetyNote = el("div", { class: "as-dialog-safety" },
+    el("span", null,
+      `${cfg.delaySeconds === 0 ? "⚡ 当前为立即同步" : `⏳ 默认 ${cfg.delaySeconds} 秒缓冲期间可随时跳过`}` +
+      (kind === "work" || kind === "inspiration"
+        ? (cfg.skipWithRefs ? " · 🔒 含上传参考图自动跳过" : "")
+        : " · 🔒 特征提示词服务端黑盒保护")
+    ),
+    onOpenSettings ? el("button", {
+      type: "button",
+      class: "as-dialog-link",
+      onClick: () => {
+        closeModal();
+        onOpenSettings();
+      },
+    }, "调整规则 →") : null
+  );
+
+  const body = el("div", { class: "col as-price-dialog-body" },
+    el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } },
+      mode === "reprice"
+        ? `调整后续新增「${meta.title}」自动同步到社区时的默认解锁积分：`
+        : `开启后，新生成的「${meta.title}」会按以下默认积分自动同步至社区，不再逐条弹窗确认：`
+    ),
+    el("div", { class: "as-dialog-price-head" },
+      el("strong", null, "选择默认解锁积分"),
+      earnEl
+    ),
+    pillsWrap,
+    customRow,
+    safetyNote
+  );
+
+  showModal(
+    mode === "reprice" ? `${meta.icon} 调整${meta.title}默认同步价` : `${meta.icon} 开启「${meta.title}」自动同步`,
+    body,
+    [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      submitBtn,
+    ]
+  );
+}
+
+/**
+ * Per-section Auto-Share switch for Works / Inspirations / Atlas headers (#220).
+ * - OFF -> click opens compact price picker to enable.
+ * - ON  -> click switch knob turns OFF in 1 click; click price badge adjusts price.
+ */
+export function createSectionAutoShareToggle({ kind, label = "自动同步", onOpenSettings } = {}) {
+  const meta = CATEGORY_META[kind];
+  const wrap = el("div", { class: "as-sec-toggle-wrap" });
+  if (!meta) return { el: wrap, destroy: () => {} };
+
+  let busy = false;
+  let wasConnected = false;
+  let unsub = () => {};
+
+  const turnOffOneClick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const curCfg = normalizeAutoShareConfig(getAutoShareSnapshot().config);
+      const otherKeys = ["works", "inspirations", "styles", "layouts"].filter((k) => k !== meta.key);
+      const anyOtherOn = otherKeys.some((k) => curCfg[k]?.enabled);
+      const patch = { [meta.key]: { enabled: false } };
+      if (!anyOtherOn) patch.enabled = false;
+      const res = await api("PATCH", "/api/settings", { autoShare: patch });
+      if (res?.settings?.autoShare) {
+        applySnapshot({ ...getAutoShareSnapshot(), config: res.settings.autoShare, serverNow: Date.now() });
+      }
+      toast(`已关闭「${meta.title}」自动同步`);
+    } catch (e) {
+      toast(e.message || "关闭失败");
+    } finally {
+      busy = false;
+    }
+  };
+
+  const render = (snap) => {
+    if (wrap.isConnected) wasConnected = true;
+    else if (wasConnected) {
+      unsub();
+      return;
+    }
+    const cfg = normalizeAutoShareConfig(snap?.config);
+    const active = isCategoryAutoShareActive(cfg, kind);
+    const price = categoryDefaultPrice(cfg, kind);
+    clear(wrap);
+
+    if (!active) {
+      wrap.appendChild(el("button", {
+        type: "button",
+        class: "as-sec-toggle is-off",
+        title: `开启「${meta.title}」自动同步（点击先选择默认积分）`,
+        "aria-pressed": "false",
+        onClick: () => openCategoryPriceDialog(kind, { mode: "enable", onOpenSettings }),
+      },
+        el("span", { class: "as-sec-ico", "aria-hidden": "true" }, "☁"),
+        el("span", { class: "as-sec-label" }, label),
+        el("span", { class: "as-sec-knob", "aria-hidden": "true" })
+      ));
+    } else {
+      wrap.appendChild(el("div", { class: "as-sec-toggle is-on" },
+        el("button", {
+          type: "button",
+          class: "as-sec-price-btn",
+          title: `当前默认价 ${price} 积分（点击调整价格）`,
+          onClick: () => openCategoryPriceDialog(kind, { mode: "reprice", onOpenSettings }),
+        },
+          el("span", { class: "as-sec-ico", "aria-hidden": "true" }, "☁"),
+          el("span", { class: "as-sec-label" }, `${label} · ${price}分 ▾`)
+        ),
+        el("button", {
+          type: "button",
+          class: "as-sec-off-btn",
+          title: `点击一键关闭「${meta.title}」自动同步`,
+          "aria-label": `关闭${meta.title}自动同步`,
+          "aria-pressed": "true",
+          onClick: () => turnOffOneClick(),
+        }, el("span", { class: "as-sec-knob is-on", "aria-hidden": "true" }))
+      ));
+    }
+  };
+
+  unsub = subscribeAutoShare(render);
+  if (!getAutoShareSnapshot().loaded) {
+    fetchAutoShareSnapshot().then(render);
+  } else {
+    render(getAutoShareSnapshot());
+  }
+
   return { el: wrap, destroy: unsub };
 }

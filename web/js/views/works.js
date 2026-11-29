@@ -1,5 +1,5 @@
 import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
-import { categoryDefaultPrice, createAutoShareTargetRibbon, getAutoShareSnapshot } from "../autoshare.js";
+import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { drawPosts, openPostEditor } from "./posts.js";
@@ -39,12 +39,21 @@ export async function renderWorks(root, ctx, params = {}) {
     host: root,
   });
 
+  const autoShareToggle = state.tab === "local"
+    ? createSectionAutoShareToggle({
+        kind: "work",
+        label: "自动同步",
+        onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
+      })
+    : null;
+
   root.appendChild(el("div", { class: "page-head" },
     el("div", { class: "row" },
       el("h1", { class: "page-title" }, "作品中心"),
       tabBar
     ),
     el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
+      autoShareToggle ? autoShareToggle.el : null,
       el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create") }, "+ 新建创作"),
       sizeSwitcher.el
     )
@@ -907,42 +916,13 @@ async function openRunDetail(runId, ctx, onChanged) {
       inspectorFoot.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } },
         isAlreadyPublished ? "✓ 已分享到社区" : "图片仅存于本地，主动或按规则发布才公开"
       ));
-      const footActions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
-      if (!isAlreadyPublished && !isDirectPrompt && doneImages.length > 0) {
-        const defP = categoryDefaultPrice(getAutoShareSnapshot().config, "work");
-        footActions.appendChild(el("button", {
-          type: "button",
-          class: "btn btn-sm btn-accent-soft",
-          title: `使用默认定价（${defP} 积分）一键发布到社区作品`,
-          onClick: async (ev) => {
-            const btn = ev.currentTarget;
-            btn.disabled = true;
-            const prev = btn.textContent;
-            btn.textContent = "发布中…";
-            try {
-              const res = await api("POST", `/api/works/${encodeURIComponent(run.id)}/publish`, { price: defP });
-              run.publishedWorkId = res.workId;
-              run.publishedUrl = res.url;
-              run._publishedPrice = defP;
-              toast(`已按默认价（${defP} 积分）发布到社区作品`);
-              renderPane();
-              onChanged?.();
-            } catch (e) {
-              toast(e.message || "一键发布失败");
-              btn.disabled = false;
-              btn.textContent = prev;
-            }
-          },
-        }, `⚡ 一键发 (${defP}积分)`));
-      }
-      footActions.appendChild(el("button", {
+      inspectorFoot.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: () => { activeTab = "publish"; renderPane(); },
       }, isDirectPrompt
         ? (publishedInspReceipt ? "查看灵感库分享 →" : "💡 发布到灵感库赚积分 →")
         : (run.publishedWorkId ? "查看发布 / 分享灵感 →" : "☁ 定价发布赚积分 →")));
-      inspectorFoot.appendChild(footActions);
       return;
     }
 

@@ -1,5 +1,5 @@
 import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, remoteThumb, showModal, toast } from "../api.js";
-import { categoryDefaultPrice, createAutoShareMicroPill, getAutoShareSnapshot } from "../autoshare.js";
+import { createAutoShareMicroPill, createSectionAutoShareToggle } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
@@ -283,7 +283,14 @@ export async function renderInspirations(root, ctx, params = {}) {
     host: root,
   });
 
+  const inspAutoToggle = createSectionAutoShareToggle({
+    kind: "inspiration",
+    label: "自动同步",
+    onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
+  });
+
   const headerActions = el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
+    inspAutoToggle.el,
     el("button", {
       type: "button",
       class: "btn btn-sm",
@@ -1756,37 +1763,12 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
                 });
               },
             }, "💬 带入聊天改写"),
-            !cur.publishedId && !cur.runIsSkill && !cur.runPublishedWorkId && Boolean(cur.imagePath || cur.imageUrl) && Boolean(cur.prompt || cur.promptZh || cur.rawText)
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-primary",
-                  title: `按设置中的默认定价一键分享到社区灵感广场`,
-                  onClick: async (ev) => {
-                    const btn = ev.currentTarget;
-                    const defP = categoryDefaultPrice(getAutoShareSnapshot().config, "inspiration");
-                    btn.disabled = true;
-                    const prev = btn.textContent;
-                    btn.textContent = "发布中…";
-                    try {
-                      const res = await api("POST", `/api/inspirations/${encodeURIComponent(cur.id)}/publish`, { price: defP });
-                      if (res?.item) cur = res.item;
-                      toast(`已按默认价（${defP} 积分）分享到社区灵感广场`);
-                      onChanged?.();
-                      renderModal();
-                    } catch (e) {
-                      toast(e.message || "一键分享失败");
-                      btn.disabled = false;
-                      btn.textContent = prev;
-                    }
-                  },
-                }, `⚡ 一键发 (${categoryDefaultPrice(getAutoShareSnapshot().config, "inspiration")}积分)`)
-              : null,
             el("button", {
               type: "button",
               class: "btn btn-accent-soft",
               style: { flex: "1" },
               onClick: () => openShareInspirationModal(cur, ctx, () => onChanged?.()),
-            }, cur.publishedId ? "☁ 更新/再分享" : "☁ 定价分享")
+            }, cur.publishedId ? "☁ 更新/再分享" : "☁ 分享到社区赚积分")
           )
         )
       )

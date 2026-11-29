@@ -10730,6 +10730,11 @@ dialog.modal.modal-consent {
   background: var(--accent-soft);
   color: var(--accent-text-strong);
 }
+.autoshare-pill.is-on {
+  border-color: rgba(40, 110, 73, 0.34);
+  background: var(--paper);
+  color: var(--ink);
+}
 .autoshare-pill.has-error {
   border-color: var(--err);
   color: var(--err);
@@ -10754,6 +10759,9 @@ dialog.modal.modal-consent {
 .as-top-dot.is-pending {
   background: var(--accent);
   animation: as-dot-pulse 1.6s ease-in-out infinite;
+}
+.as-top-dot.is-ok {
+  background: var(--ok);
 }
 .as-top-dot.is-failed {
   background: var(--err);
@@ -11396,6 +11404,158 @@ html.no-popover .autoshare-popover.is-popover-open {
   gap: 5px;
 }
 
+/* Per-section header Auto-Share toggle (Works / Inspirations / Atlas) */
+.as-sec-toggle-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.as-sec-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 31px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.as-sec-toggle.is-off {
+  padding: 0 8px 0 11px;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--ink-muted);
+}
+.as-sec-toggle.is-off:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+  background: var(--surface);
+}
+.as-sec-toggle.is-on {
+  border-color: rgba(183, 66, 39, 0.34);
+  background: var(--accent-soft);
+  padding: 0;
+  overflow: hidden;
+}
+.as-sec-price-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 8px 0 11px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text-strong);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.as-sec-price-btn:hover {
+  background: rgba(183, 66, 39, 0.08);
+}
+.as-sec-off-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-left: 1px solid rgba(183, 66, 39, 0.18);
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.as-sec-off-btn:hover {
+  background: rgba(183, 66, 39, 0.12);
+}
+.as-sec-ico {
+  font-size: 12.5px;
+  line-height: 1;
+}
+.as-sec-label {
+  line-height: 1;
+}
+.as-sec-knob {
+  display: inline-block;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  position: relative;
+  flex-shrink: 0;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.as-sec-knob::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  transition: transform 0.16s ease;
+}
+.as-sec-knob.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.as-sec-knob.is-on::after {
+  transform: translateX(12px);
+  background: #FFFDF9;
+}
+
+/* Compact Enable / Reprice Modal */
+.as-price-dialog-body {
+  gap: 12px;
+}
+.as-dialog-price-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.as-dialog-pills {
+  gap: 7px;
+}
+.as-dialog-pill {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+.as-dialog-safety {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.as-dialog-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+.as-dialog-link:hover {
+  text-decoration: underline;
+}
+
 @media (max-width: 720px) {
   .as-cat-grid,
   .as-delay-seg {
@@ -11409,6 +11569,9 @@ html.no-popover .autoshare-popover.is-popover-open {
   }
   .as-switch-track,
   .as-switch-track::after,
+  .as-sec-toggle,
+  .as-sec-knob,
+  .as-sec-knob::after,
   .as-settings-card,
   .as-controls-panel,
   .as-delay-btn,

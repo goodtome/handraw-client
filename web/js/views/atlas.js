@@ -1,5 +1,5 @@
 import { api, clear, closeModal, copyText, el, galleryImg, localImg, openURL, packImg, showModal, toast, toWebp } from "../api.js";
-import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
+import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import {
   assetCategoryLabel,
@@ -162,9 +162,17 @@ export async function renderAtlas(root, ctx, params = {}) {
         }, "＋ 新建图型")
       : null);
 
+  const atlasAutoToggle = (state.tab === "styles" || state.tab === "layouts")
+    ? createSectionAutoShareToggle({
+        kind: state.tab === "styles" ? "style" : "layout",
+        label: state.tab === "styles" ? "同步画风" : "同步图型",
+        onOpenSettings: () => ctx.go("settings", { tab: "settings-preferences", focusAutoShare: true }),
+      })
+    : null;
+
   root.appendChild(el("div", { class: "page-head atlas-head" },
     el("h1", { class: "page-title" }, "风格画廊"),
-    el("div", { class: "row atlas-toolbar" }, tabBar, searchInput, quickCreateHeadBtn, extMarketBtn)
+    el("div", { class: "row atlas-toolbar" }, tabBar, searchInput, atlasAutoToggle ? atlasAutoToggle.el : null, quickCreateHeadBtn, extMarketBtn)
   ));
 
   const stage = el("div");
@@ -1397,42 +1405,6 @@ function publishButton(kindPath, item, name, reload) {
       const url = (siteBase || "https://handraw-style.com").replace(/\/+$/, "") + (p.url || "");
       toast(await copyText(url) ? "社区链接已复制" : url);
     } }, "复制链接");
-  }
-  const hasCover = Boolean(item.image || item.remoteImageUrl || (Array.isArray(item.images) && item.images.length > 0));
-  const resKind = kindPath === "styles" ? "style" : "layout";
-  const defPrice = categoryDefaultPrice(getAutoShareSnapshot().config, resKind);
-  if (hasCover) {
-    return el("span", { class: "row", style: { gap: "4px", display: "inline-flex" } },
-      el("button", {
-        type: "button",
-        class: "btn btn-sm btn-accent-soft",
-        title: `按设置中的默认价（${defPrice} 积分）一键发布到社区`,
-        onClick: async (ev) => {
-          const btn = ev.currentTarget;
-          btn.disabled = true;
-          const prev = btn.textContent;
-          btn.textContent = "发布中…";
-          try {
-            const r = await api("POST", `/api/mine/${kindPath}/${encodeURIComponent(item.docId)}/publish`, { price: defPrice });
-            const pub = r.published || {};
-            const url = (r.siteBase || "").replace(/\/+$/, "") + (pub.url || "");
-            toast(`已按默认价（${defPrice} 积分）发布上线${pub.code ? ` · ${pub.code}` : ""}`);
-            if (url) await copyText(url);
-            reload();
-          } catch (e) {
-            toast(e.message || "一键发布失败");
-            btn.disabled = false;
-            btn.textContent = prev;
-          }
-        },
-      }, `⚡ 发(${defPrice}分)`),
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        title: "自定义定价与简介后发布",
-        onClick: () => openPublishResourceDialog(kindPath, item, name, reload),
-      }, "改价发布")
-    );
   }
   return el("button", { type: "button", class: "btn btn-sm", onClick: () => openPublishResourceDialog(kindPath, item, name, reload) }, "发布到社区");
 }

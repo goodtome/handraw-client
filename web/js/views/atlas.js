@@ -172,7 +172,7 @@ export async function renderAtlas(root, ctx, params = {}) {
   const extMarketBtn = el("button", {
     type: "button",
     class: "btn btn-sm atlas-market-btn",
-    title: "浏览、安装或管理扩展图库插件（支持官方市场、自定义市场源与 JSON/ZIP 链接直装）",
+    title: "浏览、安装或管理扩展图库插件（支持官方市场、自定义市场源与手动安装）",
     onClick: () => openExternalPacksModal(
       () => renderAtlas(root, ctx),
       (packId) => {
@@ -1805,10 +1805,10 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
           }, "+ 添加图库源"),
           el("button", {
             type: "button",
-            class: "btn btn-sm" + (panelMode === "direct-url" ? " btn-primary" : ""),
+            class: "btn btn-sm" + (panelMode === "manual-install" ? " btn-primary" : ""),
             disabled: Boolean(busyId),
-            onClick: () => { panelMode = panelMode === "direct-url" ? "" : "direct-url"; renderModalBody(); },
-          }, "🔗 链接直装")
+            onClick: () => { panelMode = panelMode === "manual-install" ? "" : "manual-install"; renderModalBody(); },
+          }, "＋ 手动安装")
         )
       ),
       srcChips,
@@ -1849,25 +1849,36 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
           }, busyId === "__add_src__" ? "校验中…" : "确认订阅")
         )
       );
-    } else if (panelMode === "direct-url") {
-      const urlIn = el("input", { class: "input", type: "url", placeholder: "输入单个图库插件的 .json 或 .zip 链接（https://...）" });
+    } else if (panelMode === "manual-install") {
+      const srcIn = el("input", { class: "input", type: "text", placeholder: "输入本地图库目录 / .json / .zip 路径，或 https://... 链接" });
       const idIn = el("input", { class: "input mono", type: "text", placeholder: "自定义 ID（可选）", style: { maxWidth: "170px" } });
       drawer = el("div", { class: "card col", style: { padding: "11px 13px", gap: "8px", borderColor: "var(--accent)" } },
-        el("strong", { style: { fontSize: "12.5px" } }, "从链接直接安装图库插件（支持声明式 JSON 或离线 ZIP 包）"),
+        el("strong", { style: { fontSize: "12.5px" } }, "手动安装图库插件（支持本地目录 / .json / .zip 或 https:// 链接）"),
         el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-          el("div", { style: { flex: "1", minWidth: "240px" } }, urlIn),
+          el("div", { style: { flex: "1", minWidth: "240px" } }, srcIn),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: Boolean(busyId),
+            onClick: async () => {
+              try {
+                const r = await api("POST", "/api/host/pick-directory", { title: "选择本地图库目录" });
+                if (r?.path) srcIn.value = r.path;
+              } catch (e) { toast(e?.message || "选择目录失败"); }
+            },
+          }, "选择目录"),
           idIn,
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
             disabled: Boolean(busyId),
             onClick: async () => {
-              const u = urlIn.value.trim();
-              if (!u) { toast("请先输入图库 JSON 或 ZIP 地址"); return; }
+              const u = srcIn.value.trim();
+              if (!u) { toast("请先输入图库路径或链接"); return; }
               busyId = "__direct__";
               renderModalBody();
               try {
-                const res = await api("POST", "/api/galleries/market/install", { url: u, id: idIn.value.trim(), mirror });
+                const res = await api("POST", "/api/galleries/market/install", { source: u, url: u, id: idIn.value.trim(), mirror });
                 applyCatalog(res);
                 panelMode = "";
                 const added = (res.installed || [])[0];

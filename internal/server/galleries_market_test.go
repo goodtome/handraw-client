@@ -287,3 +287,106 @@ func TestGalleryFormat1ImageMirrorsFailoverAndVariants(t *testing.T) {
 		t.Fatalf("expected failover sequence gitee->github, got giteeHits=%d githubHits=%d", giteeHits, githubHits)
 	}
 }
+
+func TestGalleryManualInstallLocalDirZipAndJSON(t *testing.T) {
+	galleries.ClearMarketCache()
+	t.Cleanup(galleries.ClearMarketCache)
+
+	pngBytes := tinyPNG(t)
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	// 1. Local directory with gallery.json + local image asset.
+	localDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localDir, "images"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "images", "tea.png"), pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifestBytes, _ := json.Marshal(map[string]any{
+		"id":          "local-tea",
+		"name":        "本地茶具图库",
+		"description": "本地目录手动安装测试",
+		"items": []map[string]any{
+			{"id": "T-01", "name": "青瓷茶盏", "category": "props", "image": "images/tea.png"},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(localDir, "gallery.json"), manifestBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rrDir := doReq(t, h, srv.Token, "POST", "/api/galleries/market/install", map[string]any{
+		"source": localDir,
+	})
+	if rrDir.Code != 200 || !strings.Contains(rrDir.Body.String(), `"local-tea"`) || !strings.Contains(rrDir.Body.String(), `"手动安装"`) {
+		t.Fatalf("manual local dir install failed: %d %s", rrDir.Code, rrDir.Body.String())
+	}
+	rrImgDir := doReq(t, h, srv.Token, "GET", "/api/galleries/local-tea/items/T-01/image", nil)
+	if rrImgDir.Code != 200 || rrImgDir.Body.Len() != len(pngBytes) {
+		t.Fatalf("GET local-tea image failed: %d len=%d", rrImgDir.Code, rrImgDir.Body.Len())
+	}
+
+	// 2. Local .zip file via `source`.
+	zipPath := filepath.Join(t.TempDir(), "stickers.zip")
+	if err := os.WriteFile(zipPath, buildTestGalleryZip(t, "local-zip-pack", "LZ-01", pngBytes), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rrZip := doReq(t, h, srv.Token, "POST", "/api/galleries/market/install", map[string]any{
+		"source": zipPath,
+	})
+	if rrZip.Code != 200 || !strings.Contains(rrZip.Body.String(), `"local-zip-pack"`) {
+		t.Fatalf("manual local zip install failed: %d %s", rrZip.Code, rrZip.Body.String())
+	}
+	rrImgZip := doReq(t, h, srv.Token, "GET", "/api/galleries/local-zip-pack/items/LZ-01/image", nil)
+	if rrImgZip.Code != 200 || rrImgZip.Body.Len() != len(pngBytes) {
+		t.Fatalf("GET local-zip-pack image failed: %d len=%d", rrImgZip.Code, rrImgZip.Body.Len())
+	}
+
+	// 3. Local gallery.json path (auto-resolves sibling images in parent folder) with custom id override.
+	rrJSON := doReq(t, h, srv.Token, "POST", "/api/galleries/market/install", map[string]any{
+		"source": filepath.Join(localDir, "gallery.json"),
+		"id":     "local-tea-copy",
+	})
+	if rrJSON.Code != 200 || !strings.Contains(rrJSON.Body.String(), `"local-tea-copy"`) {
+		t.Fatalf("manual local json install failed: %d %s", rrJSON.Code, rrJSON.Body.String())
+	}
+	rrImgCopy := doReq(t, h, srv.Token, "GET", "/api/galleries/local-tea-copy/items/T-01/image", nil)
+	if rrImgCopy.Code != 200 || rrImgCopy.Body.Len() != len(pngBytes) {
+		t.Fatalf("GET local-tea-copy image failed: %d len=%d", rrImgCopy.Code, rrImgCopy.Body.Len())
+	}
+}
+
+func TestWorkbenchPluginManualInstallWithEnable(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	plugDir := t.TempDir()
+	manifest := `{"name":"manual-demo","version":"1.0.0","description":"test","handraw":{"id":"manual-demo","name":"手动安装测试插件","entry":"index.html"}}`
+	if err := os.WriteFile(filepath.Join(plugDir, "package.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plugDir, "index.html"), []byte("<h1>hello</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := doReq(t, h, srv.Token, "POST", "/api/plugins/install", map[string]any{
+		"source": plugDir,
+		"enable": true,
+	})
+	if rr.Code != 200 {
+		t.Fatalf("POST /api/plugins/install with enable=true failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Plugin struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		} `json:"plugin"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Plugin.ID != "manual-demo" || !out.Plugin.Enabled {
+		t.Fatalf("expected manual-demo installed and enabled, got %+v", out.Plugin)
+	}
+}

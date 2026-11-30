@@ -685,6 +685,7 @@ func (s *Server) pluginPatch(w http.ResponseWriter, r *http.Request) (any, error
 func (s *Server) pluginInstall(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		Source string `json:"source"`
+		Enable bool   `json:"enable"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -694,6 +695,27 @@ func (s *Server) pluginInstall(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, bad(err.Error())
 	}
 	s.invalidatePluginUpdateCache()
+	if body.Enable && !(c.Kind == "dsh" && c.DSH != nil && c.DSH.Compat == "unsupported") {
+		_, _ = settings.Update(func(st *settings.Settings) error {
+			if st.Plugins == nil {
+				st.Plugins = map[string]bool{}
+			}
+			st.Plugins["community:"+c.ID] = true
+			return nil
+		})
+		c.Enabled = true
+		if c.Kind == "dsh" && s.DSH != nil {
+			if err := s.SyncDSH(r.Context()); err != nil {
+				_, _ = settings.Update(func(st *settings.Settings) error {
+					st.Plugins["community:"+c.ID] = false
+					return nil
+				})
+				c.Enabled = false
+				return nil, bad("插件已安装，但启用失败：" + err.Error())
+			}
+		}
+	}
+	s.Emit("plugins", s.Plugins.States())
 	return map[string]any{"plugin": c}, nil
 }
 

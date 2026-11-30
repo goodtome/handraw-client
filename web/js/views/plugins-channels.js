@@ -771,7 +771,74 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
   let activeCat = "";
   let query = "";
   let busyId = "";
-  let panelMode = ""; // "" | "add-source" | "direct-url"
+  let panelMode = ""; // "" | "add-source"
+
+  const openManualInstallGalleryModal = () => {
+    const srcIn = el("input", {
+      class: "input",
+      style: { flex: "1", minWidth: "240px" },
+      autocorrect: "off",
+      autocapitalize: "none",
+      spellcheck: "false",
+      placeholder: "本地图库目录 / .json / .zip 路径，或 https://... 链接",
+    });
+    const idIn = el("input", {
+      class: "input mono",
+      type: "text",
+      placeholder: "自定义图库 ID（可选，留空自动读取清单 ID）",
+    });
+    const submitBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: async () => {
+        const src = srcIn.value.trim();
+        if (!src) return toast("请输入图库路径或链接");
+        submitBtn.disabled = true;
+        submitBtn.textContent = "安装中…";
+        try {
+          data = await api("POST", "/api/galleries/market/install", {
+            source: src,
+            url: src,
+            id: idIn.value.trim(),
+            mirror: getMirror(),
+          });
+          closeModal();
+          const added = (data?.installed || [])[0];
+          toast(`已安装图库插件「${added?.name || added?.id || "扩展图库"}」`);
+          refreshHub?.();
+          if (stage.isConnected) paint();
+        } catch (e) {
+          toast(e.message || "安装失败");
+        } finally {
+          if (submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "立即安装";
+          }
+        }
+      },
+    }, "立即安装");
+    showModal("手动安装图库插件", el("div", { class: "col", style: { gap: "10px" } },
+      el("div", { class: "row", style: { gap: "6px" } },
+        srcIn,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => {
+            try {
+              const r = await api("POST", "/api/host/pick-directory", { title: "选择本地图库目录" });
+              if (r?.path) srcIn.value = r.path;
+            } catch (e) { toast(e.message); }
+          },
+        }, "选择目录")
+      ),
+      idIn,
+      el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.5" } },
+        "支持本地图库文件夹（含 gallery.json）、本地 .json / .zip 文件或 https:// 直链安装；索引与图片仅缓存在本机。")
+    ), [
+      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      submitBtn,
+    ]);
+  };
 
   const topHost = el("div", { class: "col", style: { gap: "10px" } });
   const gridHost = el("div", { class: "col", style: { gap: "10px" } });
@@ -842,7 +909,7 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
           el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => openExtensionSubmitModal(ctx, { channel: "gallery" }) }, "＋ 申请收录"),
           el("button", { type: "button", class: "btn btn-sm" + (panelMode === "add-source" ? " btn-primary" : ""), onClick: () => { panelMode = panelMode === "add-source" ? "" : "add-source"; paint(); } }, "+ 添加源"),
-          el("button", { type: "button", class: "btn btn-sm" + (panelMode === "direct-url" ? " btn-primary" : ""), onClick: () => { panelMode = panelMode === "direct-url" ? "" : "direct-url"; paint(); } }, "🔗 链接直装"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: openManualInstallGalleryModal }, "＋ 手动安装"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => load(true) }, "↻ 刷新")
         )
       ),
@@ -867,24 +934,6 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
           },
         }, "确认订阅")
       ));
-    } else if (panelMode === "direct-url") {
-      const urlIn = el("input", { class: "input", type: "url", placeholder: "单个图库插件 .json 或 .zip 链接（https://...）", style: { flex: "1", minWidth: "240px" } });
-      const idIn = el("input", { class: "input mono", type: "text", placeholder: "自定义 ID（可选）", style: { maxWidth: "160px" } });
-      topHost.appendChild(el("div", { class: "card row", style: { gap: "8px", flexWrap: "wrap", borderColor: "var(--accent)" } },
-        urlIn, idIn,
-        el("button", {
-          type: "button", class: "btn btn-sm btn-primary", disabled: Boolean(busyId),
-          onClick: async () => {
-            if (!urlIn.value.trim()) return toast("请填写图库链接");
-            busyId = "__direct__"; paint();
-            try {
-              data = await api("POST", "/api/galleries/market/install", { url: urlIn.value.trim(), id: idIn.value.trim(), mirror: getMirror() });
-              panelMode = ""; toast("已安装扩展图库"); refreshHub?.();
-            } catch (e) { toast(e.message || "安装失败"); }
-            finally { busyId = ""; if (stage.isConnected) paint(); }
-          },
-        }, "立即安装")
-      ));
     }
 
     const q = query.trim().toLowerCase();
@@ -896,7 +945,10 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
       if (!list.length) {
         gridHost.appendChild(el("div", { class: "card col", style: { alignItems: "center", gap: "10px", padding: "28px 16px" } },
           el("span", { class: "muted" }, "暂无已安装的图库插件"),
-          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { subMode = "market"; paint(); } }, "浏览图库市场")
+          el("div", { class: "row", style: { gap: "8px" } },
+            el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { subMode = "market"; paint(); } }, "浏览图库市场"),
+            el("button", { type: "button", class: "btn btn-sm", onClick: openManualInstallGalleryModal }, "＋ 手动安装")
+          )
         ));
         return;
       }

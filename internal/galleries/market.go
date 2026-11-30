@@ -653,6 +653,283 @@ func InstallMarketPack(ctx context.Context, galleriesDir string, pack MarketPack
 	}
 }
 
+// InstallGalleryFromSource installs any third-party gallery plugin manually from
+// a remote JSON/ZIP URL or a local directory / .json / .zip path (#237).
+func InstallGalleryFromSource(ctx context.Context, galleriesDir, rawSource, idHint, mirror string) (MarketPackStatus, error) {
+	src := strings.TrimSpace(rawSource)
+	src = strings.Trim(src, `"'`)
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return MarketPackStatus{}, errors.New("请输入图库插件路径或链接")
+	}
+	if strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://") {
+		return InstallGalleryFromURL(ctx, galleriesDir, src, idHint, mirror)
+	}
+	if strings.HasPrefix(src, "~/") || strings.HasPrefix(src, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			src = filepath.Join(home, src[2:])
+		}
+	}
+	absPath, err := filepath.Abs(src)
+	if err != nil {
+		return MarketPackStatus{}, fmt.Errorf("无效的本地路径：%w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return MarketPackStatus{}, fmt.Errorf("找不到本地图库路径（支持 http(s):// 链接或本机目录/.json/.zip）：%w", err)
+	}
+	if err := os.MkdirAll(galleriesDir, 0o755); err != nil {
+		return MarketPackStatus{}, err
+	}
+	if info.IsDir() {
+		return installLocalGalleryDir(galleriesDir, absPath, "", idHint, mirror)
+	}
+	if info.Size() > maxGalleryZipBytes {
+		return MarketPackStatus{}, errors.New("本地图库文件体积超过上限（150 MB）")
+	}
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return MarketPackStatus{}, fmt.Errorf("读取本地图库文件失败：%w", err)
+	}
+	pack := MarketPackStatus{
+		ID:          strings.ToLower(strings.TrimSpace(idHint)),
+		LocalOnly:   true,
+		UpstreamURL: absPath,
+		MarketName:  "手动安装",
+		Source:      MarketGallerySource{URL: absPath},
+	}
+	isZip := strings.HasSuffix(strings.ToLower(absPath), ".zip") ||
+		(len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4)
+	if isZip {
+		pack.SourceType = "zip"
+		pack.Source.Type = "zip"
+		return installZipBytes(galleriesDir, data, absPath, pack, mirror)
+	}
+	if len(data) > maxGalleryJSONBytes {
+		return MarketPackStatus{}, errors.New("图库 JSON 体积超过上限（24 MB）")
+	}
+	// If the local JSON references relative local image files inside its parent directory,
+	// install the folder so local assets are copied alongside the manifest.
+	var probe Registration
+	if json.Unmarshal(data, &probe) == nil {
+		parentDir := filepath.Dir(absPath)
+		if filepath.Clean(parentDir) != filepath.Clean(galleriesDir) && hasLocalRelativeGalleryAssets(parentDir, probe) {
+			return installLocalGalleryDir(galleriesDir, parentDir, absPath, idHint, mirror)
+		}
+	}
+	pack.SourceType = "json"
+	pack.Source.Type = "json"
+	return installJSONBytes(galleriesDir, data, absPath, pack, mirror)
+}
+
+func hasLocalRelativeGalleryAssets(baseDir string, reg Registration) bool {
+	check := func(rel, remote string) bool {
+		if strings.TrimSpace(remote) != "" {
+			return false
+		}
+		rel = strings.TrimSpace(strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "./"))
+		if rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, "http://") || strings.HasPrefix(rel, "https://") {
+			return false
+		}
+		st, err := os.Stat(filepath.Join(baseDir, filepath.FromSlash(rel)))
+		return err == nil && !st.IsDir()
+	}
+	for _, it := range reg.Items {
+		if check(it.Image, it.RemoteImage) || check(it.Thumb, it.RemoteThumb) {
+			return true
+		}
+		for _, v := range it.Variants {
+			if check(v.Image, v.RemoteImage) || check(v.Thumb, v.RemoteThumb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func installLocalGalleryDir(galleriesDir, srcDir, explicitManifest, idHint, mirror string) (MarketPackStatus, error) {
+	manifestPath := strings.TrimSpace(explicitManifest)
+	if manifestPath == "" {
+		candidates := []string{filepath.Join(srcDir, "gallery.json")}
+		if h := strings.ToLower(strings.TrimSpace(idHint)); h != "" {
+			candidates = append(candidates, filepath.Join(srcDir, h+".json"))
+		}
+		for _, c := range candidates {
+			if st, err := os.Stat(c); err == nil && !st.IsDir() {
+				manifestPath = c
+				break
+			}
+		}
+		if manifestPath == "" {
+			entries, _ := os.ReadDir(srcDir)
+			var jsons []string
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".json") && !strings.HasPrefix(e.Name(), ".") {
+					jsons = append(jsons, filepath.Join(srcDir, e.Name()))
+				}
+			}
+			if len(jsons) == 1 {
+				manifestPath = jsons[0]
+			}
+		}
+	}
+	if manifestPath == "" {
+		return MarketPackStatus{}, errors.New("本地目录中未找到 gallery.json 清单文件")
+	}
+	manifestBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return MarketPackStatus{}, fmt.Errorf("读取图库清单失败：%w", err)
+	}
+	if len(manifestBytes) > maxGalleryJSONBytes {
+		return MarketPackStatus{}, errors.New("图库 JSON 体积超过上限（24 MB）")
+	}
+	var reg Registration
+	if err := json.Unmarshal(manifestBytes, &reg); err != nil {
+		return MarketPackStatus{}, fmt.Errorf("图库清单解析失败：%w", err)
+	}
+	id := strings.ToLower(strings.TrimSpace(firstNonEmpty(idHint, reg.ID)))
+	if !ValidKind(id) {
+		return MarketPackStatus{}, fmt.Errorf("图库标识 %q 无效（仅支持小写字母、数字、连字符和下划线）", id)
+	}
+	if isCoreBuiltinKind(id) {
+		return MarketPackStatus{}, fmt.Errorf("图库标识 %q 为系统内置画廊，不能覆盖", id)
+	}
+
+	destDir := filepath.Join(galleriesDir, id)
+	if filepath.Clean(srcDir) == filepath.Clean(destDir) {
+		return MarketPackStatus{}, errors.New("所选目录已是目标安装目录，请选择外部图库目录")
+	}
+	_ = os.RemoveAll(destDir)
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return MarketPackStatus{}, err
+	}
+
+	var totalBytes int64
+	const maxTotal = maxGalleryZipBytes * 2
+	walkErr := filepath.WalkDir(srcDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(srcDir, p)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		base := d.Name()
+		if base == ".git" || base == "__MACOSX" || base == ".DS_Store" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		target := filepath.Join(destDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if fi.Size() > maxGalleryImgBytes && !strings.HasSuffix(strings.ToLower(base), ".json") {
+			return fmt.Errorf("图库文件 %s 体积超过单文件上限", rel)
+		}
+		totalBytes += fi.Size()
+		if totalBytes > maxTotal {
+			return errors.New("本地图库目录总大小超过上限（300 MB）")
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		in, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.Create(target)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			_ = out.Close()
+			return err
+		}
+		return out.Close()
+	})
+	if walkErr != nil {
+		_ = os.RemoveAll(destDir)
+		return MarketPackStatus{}, walkErr
+	}
+
+	prefixRel := func(rel string) string {
+		rel = strings.TrimSpace(strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "./"))
+		if rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, id+"/") {
+			return rel
+		}
+		return id + "/" + rel
+	}
+
+	if reg.Format == 0 {
+		reg.Format = 1
+	}
+	reg.ID = id
+	reg.Version = firstNonEmpty(strings.TrimSpace(reg.Version), "1.0.0")
+	reg.Name = firstNonEmpty(strings.TrimSpace(reg.Name), id)
+	reg.UpstreamURL = firstNonEmpty(strings.TrimSpace(reg.UpstreamURL), srcDir)
+	reg.LocalOnly = true
+	if reg.Source == "" {
+		reg.Source = "third-party"
+	}
+	for i := range reg.Items {
+		reg.Items[i].Image = prefixRel(reg.Items[i].Image)
+		reg.Items[i].Thumb = prefixRel(reg.Items[i].Thumb)
+		for j := range reg.Items[i].Variants {
+			reg.Items[i].Variants[j].Image = prefixRel(reg.Items[i].Variants[j].Image)
+			reg.Items[i].Variants[j].Thumb = prefixRel(reg.Items[i].Variants[j].Thumb)
+		}
+	}
+
+	encoded, err := json.Marshal(reg)
+	if err != nil {
+		return MarketPackStatus{}, err
+	}
+	if err := writeAtomicFile(filepath.Join(galleriesDir, id+".json"), encoded); err != nil {
+		return MarketPackStatus{}, err
+	}
+
+	saveInstallMeta(galleriesDir, installedPackMeta{
+		ID:          id,
+		Version:     reg.Version,
+		SourceType:  "local",
+		SourceURL:   srcDir,
+		MarketName:  "手动安装",
+		Mirror:      mirror,
+		InstalledAt: time.Now().UTC().Format(time.RFC3339),
+	})
+
+	out := MarketPackStatus{
+		ID:               id,
+		Name:             reg.Name,
+		NameEn:           reg.NameEn,
+		Description:      reg.Description,
+		License:          reg.License,
+		LocalOnly:        true,
+		UpstreamURL:      srcDir,
+		MarketName:       "手动安装",
+		SourceType:       "local",
+		Installed:        true,
+		InstalledVersion: reg.Version,
+		ItemCount:        len(reg.Items),
+		Mirror:           mirror,
+	}
+	out.CachedFiles, out.CachedBytes = genericPackCacheStats(galleriesDir, id)
+	return out, nil
+}
+
 // InstallGalleryFromURL installs any third-party gallery plugin directly from a
 // JSON or ZIP URL without needing a market index.
 func InstallGalleryFromURL(ctx context.Context, galleriesDir, rawURL, idHint, mirror string) (MarketPackStatus, error) {
@@ -671,7 +948,7 @@ func InstallGalleryFromURL(ctx context.Context, galleriesDir, rawURL, idHint, mi
 		ID:          strings.ToLower(strings.TrimSpace(idHint)),
 		LocalOnly:   true,
 		UpstreamURL: rawURL,
-		MarketName:  "链接直装",
+		MarketName:  "手动安装",
 		Source:      MarketGallerySource{URL: rawURL},
 	}
 	isZip := strings.HasSuffix(strings.ToLower(strings.Split(rawURL, "?")[0]), ".zip") ||
@@ -863,7 +1140,7 @@ func installJSONBytes(galleriesDir string, data []byte, sourceURL string, pack M
 		SourceType:  "json",
 		SourceURL:   sourceURL,
 		MarketID:    pack.MarketID,
-		MarketName:  firstNonEmpty(pack.MarketName, "链接直装"),
+		MarketName:  firstNonEmpty(pack.MarketName, "手动安装"),
 		Mirror:      mirror,
 		InstalledAt: time.Now().UTC().Format(time.RFC3339),
 	})
@@ -1011,7 +1288,7 @@ func installZipBytes(galleriesDir string, data []byte, sourceURL string, pack Ma
 		SourceType:  "zip",
 		SourceURL:   sourceURL,
 		MarketID:    pack.MarketID,
-		MarketName:  firstNonEmpty(pack.MarketName, "链接直装"),
+		MarketName:  firstNonEmpty(pack.MarketName, "手动安装"),
 		Mirror:      mirror,
 		InstalledAt: time.Now().UTC().Format(time.RFC3339),
 	})

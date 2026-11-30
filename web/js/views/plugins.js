@@ -338,6 +338,74 @@ function makeSkeletonGrid(count = 6) {
   return grid;
 }
 
+function openManualInstallPluginModal(root, ctx, onInstalled) {
+  const srcIn = el("input", {
+    id: "plugin-install-src",
+    class: "input",
+    style: { flex: "1", minWidth: "240px" },
+    autocorrect: "off",
+    autocapitalize: "none",
+    spellcheck: "false",
+    placeholder: "本地目录、Git 仓库（GitHub/Gitee）、npm:包名 或 .zip / .tar.gz 地址…",
+  });
+  const enableChk = el("input", { type: "checkbox", checked: true });
+  const body = el("div", { class: "col", style: { gap: "10px" } },
+    el("div", { class: "row", style: { gap: "6px" } },
+      srcIn,
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => {
+          try {
+            const r = await api("POST", "/api/host/pick-directory", { title: "选择工作台插件目录" });
+            if (r?.path) srcIn.value = r.path;
+          } catch (e) { toast(e.message); }
+        },
+      }, "选择目录")
+    ),
+    el("label", { class: "row", style: { gap: "6px", alignItems: "center", cursor: "pointer", fontSize: "12.5px" } },
+      enableChk,
+      el("span", null, "安装后立即启用")
+    ),
+    el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.5" } },
+      "支持本地插件目录（含 package.json）、GitHub/Gitee 仓库地址、npm:包名 或 .zip / .tar.gz 压缩包直链。")
+  );
+  const submitBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    onClick: async () => {
+      const source = srcIn.value.trim();
+      if (!source) return toast("请输入插件来源路径或网址");
+      submitBtn.disabled = true;
+      submitBtn.textContent = "安装中…";
+      try {
+        const res = await api("POST", "/api/plugins/install", { source, enable: enableChk.checked });
+        state.lastCheck = null;
+        ctx?.refreshNav?.();
+        closeModal();
+        const name = res?.plugin?.name || res?.plugin?.id || "插件";
+        toast(res?.plugin?.enabled ? `已安装并启用「${name}」` : `已安装「${name}」（可在已安装列表中启用）`);
+        if (onInstalled) {
+          onInstalled(res);
+        } else {
+          renderPlugins(root, ctx);
+        }
+      } catch (e) {
+        toast(e.message || "安装失败");
+      } finally {
+        if (submitBtn.isConnected) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "安装";
+        }
+      }
+    },
+  }, "安装");
+  showModal("手动安装工作台插件", body, [
+    el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+    submitBtn,
+  ]);
+}
+
 function renderWorkbenchPluginsTab(stage, root, ctx, bundle) {
   const { community, builtins, dshRuntimeMap, permsMap, dshStatus, outdatedCount, buildDshDiscover } = bundle;
   const enabledBuiltins = builtins.filter((b) => b.enabled).length;
@@ -385,7 +453,14 @@ function renderWorkbenchPluginsTab(stage, root, ctx, bundle) {
           class: "btn btn-sm btn-primary",
           onClick: () => openExtensionSubmitModal(ctx, { channel: "plugin" }),
         }, "＋ 申请收录"),
-        state.pluginSubMode === "installed" ? dshDiscover.button : null
+        state.pluginSubMode === "installed" ? dshDiscover.button : null,
+        state.pluginSubMode === "installed"
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => openManualInstallPluginModal(root, ctx),
+            }, "＋ 手动安装")
+          : null
       )
     ),
     state.pluginSubMode === "installed" ? dshDiscover.box : null
@@ -784,6 +859,7 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
         el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => openExtensionSubmitModal(ctx, { channel: "plugin" }) }, "＋ 申请收录"),
         dshDiscover.button,
         el("button", { type: "button", class: "btn btn-sm", onClick: openAddMarketDialog }, "+ 添加源"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualInstallPluginModal(root, ctx) }, "＋ 手动安装"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => loadMarket(true) }, "↻ 刷新")
       )
     ),
@@ -889,48 +965,13 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
     ));
   }
 
-  // Manual install bar
-  const srcIn = el("input", {
-    id: "plugin-install-src",
-    class: "input",
-    style: { flex: "1", minWidth: "220px" },
-    autocorrect: "off",
-    autocapitalize: "none",
-    spellcheck: "false",
-    placeholder: "输入本地目录、Git 仓库（GitHub/Gitee）、npm:包名 或 .tar.gz / .zip 地址…",
-  });
-
-  stage.appendChild(el("div", { class: "card row", style: { flexWrap: "wrap", gap: "8px" } },
-    srcIn,
-    el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: async () => {
-        try {
-          const r = await api("POST", "/api/host/pick-directory", {});
-          if (r?.path) srcIn.value = r.path;
-        } catch (e) { toast(e.message); }
-      },
-    }, "选择目录"),
-    el("button", {
-      type: "button",
-      class: "btn btn-sm btn-primary",
-      onClick: async () => {
-        if (!srcIn.value.trim()) return toast("请输入插件来源路径或网址");
-        try {
-          await api("POST", "/api/plugins/install", { source: srcIn.value.trim() });
-          state.lastCheck = null;
-          toast("插件已安装（请在下方开关中启用）");
-          renderPlugins(root, ctx);
-        } catch (e) { toast(e.message); }
-      },
-    }, "手动安装")
-  ));
-
   if (!community.length) {
     stage.appendChild(el("div", { class: "card col", style: { gap: "8px", alignItems: "center", padding: "28px 16px" } },
       el("span", { class: "muted" }, "暂无已安装的工作台插件"),
-      el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { state.pluginSubMode = "market"; renderPlugins(root, ctx); } }, "浏览市场")
+      el("div", { class: "row", style: { gap: "8px" } },
+        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { state.pluginSubMode = "market"; renderPlugins(root, ctx); } }, "浏览市场"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualInstallPluginModal(root, ctx) }, "＋ 手动安装")
+      )
     ));
     return;
   }

@@ -522,11 +522,12 @@ func (s *Server) galleryPacksList(w http.ResponseWriter, r *http.Request) (any, 
 }
 
 // galleryPacksInstall installs one or more gallery plugins from the Gallery Market
-// or directly from a JSON/ZIP URL (#122).
+// or manually from a local path / JSON / ZIP URL (#122, #237).
 func (s *Server) galleryPacksInstall(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		ID     string   `json:"id"`
 		IDs    []string `json:"ids"`
+		Source string   `json:"source"`
 		URL    string   `json:"url"`
 		Mirror string   `json:"mirror"`
 	}
@@ -537,9 +538,9 @@ func (s *Server) galleryPacksInstall(w http.ResponseWriter, r *http.Request) (an
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 
-	// Direct JSON / ZIP gallery plugin URL install.
-	if rawURL := strings.TrimSpace(body.URL); rawURL != "" {
-		st, err := galleries.InstallGalleryFromURL(ctx, appdir.Galleries(), rawURL, body.ID, mirror)
+	// Manual install from local directory / .json / .zip or remote HTTP(S) URL.
+	if rawSrc := firstStr(strings.TrimSpace(body.Source), strings.TrimSpace(body.URL)); rawSrc != "" {
+		st, err := galleries.InstallGalleryFromSource(ctx, appdir.Galleries(), rawSrc, body.ID, mirror)
 		if err != nil {
 			return nil, bad(err.Error())
 		}

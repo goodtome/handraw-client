@@ -4,6 +4,7 @@ import { buildGroupedModelSelect } from "./create.js";
 import { bindPageImagePaste, importTempReferenceFile, MAX_REF_IMAGES, openReferencePickerModal } from "./ref-picker.js";
 import { RATIOS } from "./studio-controls.js";
 import { openShareInspirationModal } from "./work-remix-modal.js";
+import { pickInspirationFolderModal } from "./inspiration-folder-picker.js";
 
 const chatCss = el("link", { rel: "stylesheet", href: new URL("../../css/chat.css", import.meta.url).href });
 document.head.appendChild(chatCss);
@@ -1237,8 +1238,14 @@ export async function renderChat(root, ctx, params = {}) {
                   let rec = {};
                   try { rec = typeof run.recipe === "string" ? JSON.parse(run.recipe) : (run.recipe || {}); } catch {}
                   try {
+                    const folder = await pickInspirationFolderModal({ title: "收藏到灵感库" });
+                    if (!folder) {
+                      btn.disabled = false;
+                      return;
+                    }
                     await api("POST", "/api/inspirations", {
                       title: run.title || im.theme || "聊天生图灵感",
+                      folder,
                       imagePath: im.path,
                       prompt: im.prompt || run.promptZh || run.promptEn || im.theme || run.originalRequest || "",
                       promptZh: run.promptZh || "",
@@ -1248,7 +1255,7 @@ export async function renderChat(root, ctx, params = {}) {
                       suggestedStyle: rec.styleIds?.[0] || "",
                     });
                     btn.textContent = "已收藏";
-                    toast("已收进灵感库");
+                    toast(`已收进灵感库「${folder}」`);
                   } catch (e) {
                     btn.disabled = false;
                     toast(e?.message || "收藏失败");

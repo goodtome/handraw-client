@@ -3,6 +3,7 @@ import { createAutoShareMicroPill, createSectionAutoShareToggle } from "../autos
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
+import { ensureInspirationFolder, isValidInspirationFolderName, rememberInspirationFolder } from "./inspiration-folder-picker.js";
 
 const SOURCE_LABELS = {
   x: "X 采集",
@@ -568,14 +569,33 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
     return "";
   };
 
-  const availFolders = Array.isArray(clipMeta.folders) ? clipMeta.folders.filter(Boolean) : [];
-  const initFolder = (clipMeta.defaultFolder && clipMeta.defaultFolder !== UNGROUPED_FOLDER) ? clipMeta.defaultFolder : "";
+  const availFolders = (Array.isArray(clipMeta.folders) ? clipMeta.folders : []).filter(isValidInspirationFolderName);
+  const initFolder = isValidInspirationFolderName(clipMeta.defaultFolder) ? String(clipMeta.defaultFolder).trim() : "";
   const folderOpts = Array.from(new Set(initFolder ? [initFolder, ...availFolders] : availFolders));
-  const folderSel = el("select", { class: "input insp-create-folder-sel", "aria-label": "所属分组" },
-    el("option", { value: "" }, "未分组"),
-    ...folderOpts.map((f) => el("option", { value: f, selected: f === initFolder }, f))
+  const folderSel = el("select", { class: "input insp-create-folder-sel", "aria-label": "所属分组（必选）" },
+    el("option", { value: "" }, "请选择分组（必选）"),
+    ...folderOpts.map((f) => el("option", { value: f, selected: f === initFolder }, f)),
+    el("option", { value: "__new__" }, "＋ 新建分组…")
   );
-  if (initFolder) folderSel.value = initFolder;
+  const newFolderIn = el("input", {
+    type: "text",
+    class: "input hidden",
+    placeholder: "输入新分组名称",
+    "aria-label": "新分组名称",
+    style: { width: "140px" },
+  });
+  const syncNewFolderVis = () => {
+    const isNew = folderSel.value === "__new__";
+    newFolderIn.classList.toggle("hidden", !isNew);
+    if (isNew) requestAnimationFrame(() => newFolderIn.focus());
+  };
+  folderSel.addEventListener("change", syncNewFolderVis);
+  if (initFolder) {
+    folderSel.value = initFolder;
+  } else if (!folderOpts.length) {
+    folderSel.value = "__new__";
+    newFolderIn.classList.remove("hidden");
+  }
 
   const autoOrgChk = el("input", { type: "checkbox", checked: true });
 
@@ -1200,12 +1220,11 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
       autoOrgChk,
       el("span", null, "✨ AI 自动起标题并整理（去杂讯、翻译、提炼变量与标签）")
     ),
-    folderOpts.length > 0
-      ? el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: "0" } },
-          el("span", { class: "muted", style: { fontSize: "12px" } }, "分组"),
-          folderSel
-        )
-      : null
+    el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: "0", flexWrap: "wrap" } },
+      el("span", { class: "muted", style: { fontSize: "12px" } }, "分组（必选）"),
+      folderSel,
+      newFolderIn
+    )
   );
 
   const body = el("div", { class: "col insp-create-form", style: { gap: "10px" } },
@@ -1219,6 +1238,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
     addRowBtn.disabled = locked;
     batchPickBtn.disabled = locked;
     folderSel.disabled = locked;
+    newFolderIn.disabled = locked;
     autoOrgChk.disabled = locked;
     if (cancelBtn) cancelBtn.disabled = locked;
     if (saveBtn) saveBtn.disabled = locked;
@@ -1240,13 +1260,33 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
         return;
       }
 
+      const isCreatingFolder = folderSel.value === "__new__";
+      let targetFolder = isCreatingFolder ? newFolderIn.value.trim() : String(folderSel.value || "").trim();
+      if (!isValidInspirationFolderName(targetFolder)) {
+        toast("请先选择一个分组（或新建分组）");
+        if (isCreatingFolder) newFolderIn.focus();
+        else folderSel.focus();
+        return;
+      }
+
       setFormLocked(true);
+      if (isCreatingFolder) {
+        try {
+          targetFolder = await ensureInspirationFolder(targetFolder);
+        } catch (err) {
+          setFormLocked(false);
+          toast(err?.message || "创建分组失败");
+          newFolderIn.focus();
+          return;
+        }
+      } else {
+        rememberInspirationFolder(targetFolder);
+      }
       const total = targets.length;
       let finished = 0;
       let succeeded = 0;
       let lastSaved = null;
       const useAI = autoOrgChk.checked;
-      const targetFolder = folderSel.value || "";
 
       const updateProgressBtn = () => {
         if (total === 1) {

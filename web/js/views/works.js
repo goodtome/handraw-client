@@ -3,6 +3,7 @@ import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoSha
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { drawPosts, openPostEditor } from "./posts.js";
+import { pickInspirationFolderModal } from "./inspiration-folder-picker.js";
 
 const state = {
   tab: "local", // local | posts | history | collections
@@ -640,8 +641,11 @@ async function openRunDetail(runId, ctx, onChanged) {
       const activeImg = doneImages[activeIdx] || doneImages[0];
       const activePrompt = String(activeImg?.prompt || expandedInfo.defaultPrompt || originalReqText || run.title || "").trim();
       try {
+        const folder = await pickInspirationFolderModal({ title: "暂存到本地灵感库" });
+        if (!folder) return;
         await api("POST", "/api/inspirations", {
           title: titleIn.value.trim() || run.title || "我的创作灵感",
+          folder,
           imagePath: activeImg?.path || "",
           prompt: activePrompt,
           promptZh: isDirectPrompt ? "" : (expandedInfo.zh || ""),
@@ -650,7 +654,7 @@ async function openRunDetail(runId, ctx, onChanged) {
           recipe: isDirectPrompt ? {} : parsedRec.raw,
           suggestedStyle: isDirectPrompt ? "" : (parsedRec.styleIds[0] || ""),
         });
-        toast("已暂存到本地灵感库，可随时 AI 整理或定价分享");
+        toast(`已暂存到灵感库「${folder}」，可随时 AI 整理或定价分享`);
       } catch (e) { toast(e.message); }
     },
   }, "💡");

@@ -2,6 +2,18 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.22 (2026-11-29)
+
+### Features & Fixes
+- **AI Inspiration Auto-Classification & Seamless Collection (#238)**:
+  - Added automatic category classification during prompt analysis and 1-click collection: inspirations from Discovery (`★ 收藏`), Works detail (`💡 暂存到本地灵感库`), Chat (`收藏`), and Remix detail automatically land in appropriate categories without disruptive popup modals.
+  - Enhanced server-side AI organization (`organizeInspirationItem`) and added `autoAssignInspirationFolder` with keyword matching + lightweight AI fallback (`client_inspiration_classify`) so inspirations automatically map to existing categories or clean 2-5 character Chinese categories rather than cluttering "未分组".
+  - Updated Inspiration Vault creation modal to default to "✨ AI 自动分类（默认）" while keeping manual folder selection and inline creation options.
+- **Workbench Plugin Manual Installation (#237)**:
+  - Added manual install entry points for workbench plugins and unified gallery "链接直装" actions to "手动安装".
+- **DSH Plugin Compatibility & Runtime Shims (#239)**:
+  - Added DSH 0.2.x client shims and detected full-DSH runtime dependencies in large bundles, safely disabling unsupported DSH plugins in lists and navigation.
+
 ## v0.6.21 (2026-11-29)
 
 ### Fixes & Features

@@ -83,6 +83,14 @@ func TestDSHManifestInstallLocalAndCompat(t *testing.T) {
 	if err != nil || cb.DSH == nil || cb.DSH.Compat != "unsupported" || len(cb.DSH.CompatReasons) == 0 {
 		t.Fatalf("expected large bundle with DSH sessionController/workspaceController to be unsupported, got %+v err=%v", cb.DSH, err)
 	}
+	if _, err := r.InstallLocal("link:" + srcBig); err != nil {
+		t.Fatalf("InstallLocal srcBig failed: %v", err)
+	}
+	for _, item := range r.ListCommunity(map[string]bool{"community:" + cb.ID: true}) {
+		if item.ID == cb.ID && item.Enabled {
+			t.Fatalf("expected unsupported DSH plugin %s to stay disabled even if enabled in settings", cb.ID)
+		}
+	}
 }
 
 func samePath(t *testing.T, a, b string) bool {

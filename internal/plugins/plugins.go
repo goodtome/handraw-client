@@ -535,7 +535,7 @@ func (r *Runtime) ListCommunity(enabled map[string]bool) []Community {
 			c.ID = e.Name()
 			c.Error = err.Error()
 		}
-		c.Enabled = err == nil && enabled["community:"+c.ID]
+		c.Enabled = err == nil && enabled["community:"+c.ID] && !(c.Kind == "dsh" && c.DSH != nil && c.DSH.Compat == "unsupported")
 		src, _ := os.ReadFile(filepath.Join(dir, ".source"))
 		c.Source = string(src)
 		c.Install = ReadInstallMeta(dir)

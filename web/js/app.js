@@ -344,7 +344,7 @@ async function start() {
     for (const c of plugRes.community || []) {
       if (!c.enabled) continue;
       const plugIco = c.page?.icon || fallbackPluginIcon(c);
-      if (c.kind === "dsh" && c.dsh?.clientEntry) {
+      if (c.kind === "dsh" && c.dsh?.clientEntry && c.dsh?.compat !== "unsupported") {
         addBtn(`dsh:${c.id}`, plugIco, c.name || c.id);
         continue;
       }
@@ -403,7 +403,16 @@ async function start() {
       const pid = currentView.slice(4);
       const plugRes = await api("GET", "/api/plugins").catch(() => ({ community: [] }));
       if (navSeq !== myNavSeq) return;
-      const comm = (plugRes.community || []).find((x) => x.id === pid && x.enabled && x.kind === "dsh");
+      const rawComm = (plugRes.community || []).find((x) => x.id === pid && x.kind === "dsh");
+      if (rawComm && rawComm.dsh?.compat === "unsupported") {
+        const why = (rawComm.dsh.compatReasons || []).join("；");
+        main.appendChild(el("div", { class: "card col", style: { margin: "14px", gap: "8px" } },
+          el("strong", null, `「${rawComm.name || rawComm.id}」需要完整 DSH 运行时`),
+          el("p", { class: "muted", style: { margin: 0 } }, why || "该插件依赖完整 DeepSeek Harness 会话/工作区引擎，手绘风内置兼容层无法启动其后端服务。")
+        ));
+        return;
+      }
+      const comm = rawComm && rawComm.enabled ? rawComm : null;
       if (!comm) {
         main.appendChild(el("div", { class: "card muted", style: { margin: "14px" } }, "该 DSH 插件未启用或不存在。请先在侧栏「插件」中启用。"));
         return;

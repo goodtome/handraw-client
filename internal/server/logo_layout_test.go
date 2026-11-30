@@ -81,13 +81,11 @@ func TestBuiltinLogoLayoutsAndPureModeEnforcement(t *testing.T) {
 		t.Fatalf("logo prompt must contain LogoDesignInstruction, got: %s", promptResp.Result.Primary)
 	}
 
-	// 3. appendChineseTypographyDirective must skip logo layouts even if caller passed graphic-text mode
-	clean := appendChineseTypographyDirective("图型：图文组合标志。主题：森林茶屋。", "graphic-text", "LG-003", "森林茶屋", "森林茶屋")
-	if strings.Contains(clean, "画面文字语言：") {
-		t.Fatalf("expected appendChineseTypographyDirective to skip LG-* logo layouts, got: %s", clean)
+	if strings.Contains(promptResp.Result.Primary, "画面文字语言：") {
+		t.Fatalf("logo prompt must not contain 画面文字语言： directive, got: %s", promptResp.Result.Primary)
 	}
 
-	// 4. POST /api/studio/chat-plan preserves LG-001 layout while forcing Common.Mode=pure-image
+	// 3. POST /api/studio/chat-plan preserves LG-001 layout while forcing Common.Mode=pure-image
 	rrPlan := doReq(t, h, srv.Token, http.MethodPost, "/api/studio/chat-plan", map[string]any{
 		"message": "帮我设计一个极简书店Logo",
 		"selected": map[string]any{

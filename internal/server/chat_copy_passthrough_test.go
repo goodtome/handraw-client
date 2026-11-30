@@ -12,28 +12,13 @@ import (
 	"github.com/yang0/handraw-client/internal/store"
 )
 
-func TestSplitParamListAndChineseTypographyDirective(t *testing.T) {
+func TestSplitParamList(t *testing.T) {
 	got := splitParamList("C-08, C-15 + C-29")
 	if len(got) != 3 || got[0] != "C-08" || got[1] != "C-15" || got[2] != "C-29" {
 		t.Fatalf("unexpected splitParamList: %#v", got)
 	}
 	if splitParamList("   ") != nil {
 		t.Fatalf("expected nil for empty input")
-	}
-
-	pZhCopy := appendChineseTypographyDirective("风格名称：Bold Retro Advertising Cartoon。", "poster", "EC-024", "海洋公园海豚剧场", "海洋公园\n与海洋一起呼吸")
-	if !strings.Contains(pZhCopy, "简体中文") {
-		t.Fatalf("expected Simplified Chinese directive for Chinese poster copy, got: %s", pZhCopy)
-	}
-
-	pEnCopy := appendChineseTypographyDirective("Style name: Bold Retro Advertising Cartoon.", "poster", "EC-024", "Ocean Park", "OCEAN PARK")
-	if strings.Contains(pEnCopy, "简体中文") {
-		t.Fatalf("did not expect Chinese directive for explicit English copy, got: %s", pEnCopy)
-	}
-
-	pPure := appendChineseTypographyDirective("风格名称：French Café Sketch。", "pure-image", "", "秋天咖啡馆", "")
-	if strings.Contains(pPure, "简体中文") {
-		t.Fatalf("did not expect typography directive for pure-image mode, got: %s", pPure)
 	}
 }
 
@@ -99,7 +84,7 @@ func TestGenerateSiteBodyPassesDisplayCopyAndColorArray(t *testing.T) {
 	if !ok || len(cols) != 1 || cols[0] != colorID {
 		t.Fatalf("expected SiteBody.colors to be [%q], got %#v", colorID, spec.SiteBody["colors"])
 	}
-	if !strings.Contains(spec.Prompt, "简体中文") {
-		t.Fatalf("expected Simplified Chinese directive in spec.Prompt, got: %s", spec.Prompt)
+	if strings.Contains(spec.Prompt, "画面文字语言：") || strings.Contains(spec.Prompt, "不得擅自") {
+		t.Fatalf("did not expect forced Chinese typography language directive in spec.Prompt (#244), got: %s", spec.Prompt)
 	}
 }

@@ -895,6 +895,7 @@ export async function renderCreate(root, ctx, params = {}) {
     const item = currentItem();
     if (state.composerMode === "image" && item) {
       item.subject = subjectInput.value;
+      item.subjectEdited = true;
     } else {
       state.draftInput = subjectInput.value;
     }
@@ -2111,7 +2112,13 @@ export async function renderCreate(root, ctx, params = {}) {
         subjectInput.focus();
         return;
       }
+      if (subj !== String(item.subject || "").trim()) {
+        item.subjectEdited = true;
+      }
       item.subject = subj;
+      if (item.subjectEdited) {
+        item.title = subj.replace(/\s+/g, " ").slice(0, 18) || item.title;
+      }
       await generateTurnItems(turn, [item], false);
       return;
     }
@@ -2340,10 +2347,14 @@ export async function renderCreate(root, ctx, params = {}) {
     }
 
     try {
+      const singleEditedItem = targetItems.length === 1 && targetItems[0]?.subjectEdited ? targetItems[0] : null;
+      const singleEditedText = singleEditedItem ? String(singleEditedItem.subject || "").trim() : "";
       const res = await api("POST", "/api/generate", {
         mode: isSeriesBatch ? "series" : "single",
-        title: (targetItems.length === 1 ? (targetItems[0].title || targetItems[0].subject) : (turn.userMessage || (isDirect ? "直出创作" : "系列创作"))).slice(0, 28),
-        originalRequest: turn.userMessage || "",
+        title: (singleEditedText
+          ? singleEditedText.replace(/\s+/g, " ")
+          : (targetItems.length === 1 ? (targetItems[0].title || targetItems[0].subject) : (turn.userMessage || (isDirect ? "直出创作" : "系列创作")))).slice(0, 28),
+        originalRequest: singleEditedText || turn.userMessage || "",
         modelRef: state.modelRef,
         resolution: state.resolution,
         quality: state.quality,

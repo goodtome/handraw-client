@@ -2,6 +2,15 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.21 (2026-11-29)
+
+### Fixes & Features
+- **Automatic Website Style/Layout Sync, Legacy Pack Upgrade & Manual Update Button (#236)**:
+  - Fixed `resources.EnsureBuiltin` to upgrade legacy pre-v2 date-stamped `manifest.json` resource packs (such as `2026.11.17.1`) to `v2.0.0` while preserving cached `images/` and non-legacy signed packs.
+  - Added startup (5s) and periodic (10m) background sync of website official/community styles & layouts and personal cloud resources, emitting `resources_changed` SSE events when updates arrive.
+  - Extended `communityCatalog` to merge newly added free official styles/layouts from `https://handraw-style.com/data/catalog.json` (such as `FG-026`) alongside `/api/v1/community/resources` (`officialItems` & `hiddenIds`) without downgrading protected exclusive/community items or overwriting richer local definitions, and normalized layout categories (`social-card` → `social_card`).
+  - Added a `🔄 更新画风图型` manual sync button in the Atlas (`画风图型`) header wired to `POST /api/update/resources` (also syncing personal cloud resources) and auto-refreshing the Atlas view.
+
 ## v0.6.20 (2026-11-29)
 
 ### Features

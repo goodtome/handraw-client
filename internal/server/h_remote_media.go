@@ -56,6 +56,27 @@ func (s *Server) allowedRemoteImageHost(host string) bool {
 	return false
 }
 
+func isResizableImageExt(p string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(p)))
+	return ext != ".svg" && ext != ".gif"
+}
+
+func canonicalSiteImageBase(s *Server, u *url.URL) {
+	if s == nil || s.Site == nil || u == nil {
+		return
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if (host == "img.handraw-style.com" || host == "static.handraw-style.com") && strings.HasPrefix(u.Path, "/images/") {
+		if bu, err := url.Parse(strings.TrimSpace(s.Site.Base())); err == nil && bu.Scheme != "" && bu.Host != "" {
+			// img.handraw-style.com serves unresized static alias via Nginx and ignores ?w=;
+			// normalize /images/ thumbnail fetches onto the primary SiteBase so Python ?w=480
+			// resizing and Cloudflare's edge cache key are reused (#242).
+			u.Scheme = bu.Scheme
+			u.Host = bu.Host
+		}
+	}
+}
+
 func resolveRemoteMediaURL(s *Server, rawURL string, width int) (string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -74,12 +95,15 @@ func resolveRemoteMediaURL(s *Server, rawURL string, width int) (string, error) 
 	if !s.allowedRemoteImageHost(u.Hostname()) {
 		return "", &apiError{Status: 403, Msg: "不允许代理访问非站点图片域名"}
 	}
-	if width > 0 && isSiteMediaPath(u.Path) {
+	if width > 0 && isSiteMediaPath(u.Path) && isResizableImageExt(u.Path) {
+		canonicalSiteImageBase(s, u)
 		q := u.Query()
+		q.Del("original")
+		q.Del("download")
 		if q.Get("w") == "" {
 			q.Set("w", strconv.Itoa(width))
-			u.RawQuery = q.Encode()
 		}
+		u.RawQuery = q.Encode()
 	}
 	return u.String(), nil
 }
@@ -106,7 +130,12 @@ func (s *Server) fileRemote(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), status)
 		return
 	}
+	s.serveCachedRemoteURL(w, r, targetURL)
+}
 
+// serveCachedRemoteURL serves targetURL from the local 24h thumbnail disk cache
+// or lazily fetches it via bounded concurrency + singleflight + 429 retry (#192, #242).
+func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, targetURL string) {
 	sum := sha256.Sum256([]byte(targetURL))
 	key := hex.EncodeToString(sum[:])
 	cachePath := filepath.Join(appdir.Cache(), "remote-img", key[:2], key+".img")
@@ -115,9 +144,17 @@ func (s *Server) fileRemote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	data, ct, err := s.Site.Fetch(ctx, targetURL)
+	if s.Site == nil {
+		http.Error(w, "拉取远端缩略图失败", http.StatusBadGateway)
+		return
+	}
+	fetcher := s.packImg
+	if fetcher == nil {
+		fetcher = newPackImageFetcher(4)
+	}
+	data, ct, err := fetcher.fetch(r.Context(), "remote:"+targetURL, func(fctx context.Context) ([]byte, string, error) {
+		return s.Site.Fetch(fctx, targetURL)
+	})
 	if err != nil {
 		var upstream *site.APIError
 		if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 {
@@ -148,9 +185,17 @@ func (s *Server) fileRemote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err == nil {
-		tmp := cachePath + ".tmp"
-		if os.WriteFile(tmp, data, 0o644) == nil {
-			_ = os.Rename(tmp, cachePath)
+		if tmpFile, tErr := os.CreateTemp(filepath.Dir(cachePath), ".img-*.tmp"); tErr == nil {
+			tmpPath := tmpFile.Name()
+			_, wErr := tmpFile.Write(data)
+			cErr := tmpFile.Close()
+			if wErr == nil && cErr == nil {
+				if rErr := os.Rename(tmpPath, cachePath); rErr != nil {
+					_ = os.Remove(tmpPath)
+				}
+			} else {
+				_ = os.Remove(tmpPath)
+			}
 		}
 	}
 

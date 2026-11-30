@@ -112,6 +112,12 @@ func communityThumbProxyURL(rawImage string) string {
 	if strings.HasPrefix(img, "/files/remote") || strings.HasPrefix(img, "data:") {
 		return img
 	}
+	for _, prefix := range []string{"https://img.handraw-style.com/images/", "https://static.handraw-style.com/images/"} {
+		if strings.HasPrefix(img, prefix) {
+			img = "/images/" + strings.TrimPrefix(img, prefix)
+			break
+		}
+	}
 	return "/files/remote?url=" + url.QueryEscape(img) + "&w=480"
 }
 

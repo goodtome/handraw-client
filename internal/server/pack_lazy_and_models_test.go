@@ -16,11 +16,14 @@ import (
 
 func TestFilePackLazyFetchAndDiskCache(t *testing.T) {
 	var hits atomic.Int32
+	var gotW string
 	// Minimal valid PNG header bytes so detectRemoteImageMIME recognizes image/png.
 	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 1}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/images/individual/FA/FA-001.png" {
+		switch r.URL.Path {
+		case "/images/individual/FA/FA-001.png", "/images/layouts/logo/LG-001.webp":
 			hits.Add(1)
+			gotW = r.URL.Query().Get("w")
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write(pngBytes)
 			return
@@ -34,6 +37,15 @@ func TestFilePackLazyFetchAndDiskCache(t *testing.T) {
 	if err := resources.EnsureBuiltin(packDir); err != nil {
 		t.Fatalf("EnsureBuiltin: %v", err)
 	}
+	// Plant a stale local/builtin image file to verify gallery /files/pack ignores
+	// local builtin files and fetches ?w=480 remote thumbnails instead (#242).
+	staleBuiltin := filepath.Join(packDir, "images", "individual", "FA", "FA-001.png")
+	if err := os.MkdirAll(filepath.Dir(staleBuiltin), 0o755); err != nil {
+		t.Fatalf("mkdir stale builtin: %v", err)
+	}
+	if err := os.WriteFile(staleBuiltin, []byte("STALE_BUILTIN"), 0o644); err != nil {
+		t.Fatalf("write stale builtin: %v", err)
+	}
 	p, err := resources.Load(packDir)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -44,26 +56,31 @@ func TestFilePackLazyFetchAndDiskCache(t *testing.T) {
 	srv.PackDir = packDir
 
 	h := srv.Handler()
-	// 1st request: not on disk -> lazily fetches from upstream and caches to packDir/images/...
+	// 1st request: ignores stale local builtin file -> fetches ?w=480 thumbnail from upstream.
 	rr1 := doReq(t, h, srv.Token, http.MethodGet, "/files/pack/images/individual/FA/FA-001.png", nil)
 	if rr1.Code != 200 {
 		t.Fatalf("first lazy fetch expected 200, got %d %s", rr1.Code, rr1.Body.String())
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("expected 1 upstream hit on cold fetch, got %d", hits.Load())
+	if hits.Load() != 1 || gotW != "480" {
+		t.Fatalf("expected 1 upstream hit with w=480 on cold fetch, got hits=%d w=%q", hits.Load(), gotW)
 	}
-	cachedPath := filepath.Join(packDir, "images", "individual", "FA", "FA-001.png")
-	if _, err := os.Stat(cachedPath); err != nil {
-		t.Fatalf("expected cached image written to %s: %v", cachedPath, err)
+	if rr1.Body.String() == "STALE_BUILTIN" {
+		t.Fatalf("expected /files/pack not to serve stale builtin disk image")
 	}
 
-	// 2nd request: served directly from local disk without hitting upstream again.
+	// 2nd request: served from remote-img thumbnail cache without hitting upstream again.
 	rr2 := doReq(t, h, srv.Token, http.MethodGet, "/files/pack/images/individual/FA/FA-001.png", nil)
-	if rr2.Code != 200 {
-		t.Fatalf("second cached fetch expected 200, got %d", rr2.Code)
+	if rr2.Code != 200 || rr2.Header().Get("X-Handraw-Cache") != "hit" {
+		t.Fatalf("second cached fetch expected 200 cache hit, got %d cache=%q", rr2.Code, rr2.Header().Get("X-Handraw-Cache"))
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("expected 0 additional upstream hits on warm cache, got total %d", hits.Load())
+	}
+
+	// Canonicalizes img.handraw-style.com /images/... onto SiteBase so ?w=480 hits Python resize + CF cache.
+	rrImgDomain := doReq(t, h, srv.Token, http.MethodGet, "/files/remote?url=https%3A%2F%2Fimg.handraw-style.com%2Fimages%2Flayouts%2Flogo%2FLG-001.webp&w=480", nil)
+	if rrImgDomain.Code != 200 || hits.Load() != 2 || gotW != "480" {
+		t.Fatalf("expected img.handraw-style.com /images/ normalized to SiteBase ?w=480, got code=%d hits=%d w=%q", rrImgDomain.Code, hits.Load(), gotW)
 	}
 
 	// Reject non-image paths and path traversal.

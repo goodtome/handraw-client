@@ -175,11 +175,12 @@ export function toast(msg) {
   setTimeout(() => t.remove(), 3400);
 }
 
-export function packImg(rel) {
+export function packImg(rel, width = 480) {
   if (!rel) return "/img/logo.svg";
-  if (rel.startsWith("http") || rel.startsWith("/") || rel.startsWith("data:")) return rel;
+  if (rel.startsWith("http") || rel.startsWith("/") || rel.startsWith("data:")) return galleryImg(rel);
   if (!rel.startsWith("images/")) return localImg(rel);
-  return "/files/pack/" + rel.split("/").map(encodeURIComponent).join("/") + "?t=" + encodeURIComponent(getToken());
+  const clean = "/" + rel.replace(/^\/+/, "");
+  return remoteThumb(clean, width);
 }
 
 export function localImg(p) {
@@ -192,6 +193,11 @@ export function localImg(p) {
 export function galleryImg(url) {
   if (!url) return "/img/logo.svg";
   if (url.startsWith("http") || url.startsWith("data:")) return url;
+  if (url.startsWith("/files/remote")) {
+    if (/[?&]t=/.test(url)) return url;
+    const sep = url.includes("?") ? "&" : "?";
+    return url + sep + "t=" + encodeURIComponent(getToken());
+  }
   if (url.startsWith("/api/galleries/")) {
     const sep = url.includes("?") ? "&" : "?";
     return url + sep + "t=" + encodeURIComponent(getToken());

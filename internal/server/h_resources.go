@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math/rand"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -601,79 +600,22 @@ func allowedPackImageExt(rel string) bool {
 }
 
 func (s *Server) filePack(w http.ResponseWriter, r *http.Request) {
-	p := resources.Current()
-	if p == nil {
-		http.NotFound(w, r)
-		return
-	}
 	rel := strings.TrimPrefix(r.URL.Path, "/files/pack/")
-	if full, ok := p.ImagePath(rel); ok {
-		w.Header().Set("Cache-Control", "private, max-age=604800")
-		http.ServeFile(w, r, full)
-		return
-	}
-	// On-demand lazy fetch + local disk cache for single-binary installs whose
-	// embedded reference pack ships metadata without bundling all preview images (#178).
+	// Gallery/resource previews do not read local builtin pack images and never
+	// pull full-resolution originals; always fetch ?w=480 thumbnails (reusing
+	// Cloudflare edge cache + local remote-img thumbnail cache) (#242).
 	cleanRel := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "/")
 	if !strings.HasPrefix(cleanRel, "images/") || strings.Contains(cleanRel, "..") || !allowedPackImageExt(cleanRel) || s.Site == nil {
 		http.NotFound(w, r)
 		return
 	}
-	root := p.ImageRoot
-	if root == "" {
-		root = s.PackDir
-	}
-	if root == "" {
-		http.NotFound(w, r)
-		return
-	}
-	absRoot, err := filepath.Abs(root)
+	width := normalizeRemoteThumbWidth(r.URL.Query().Get("w"))
+	targetURL, err := resolveRemoteMediaURL(s, "/"+cleanRel, width)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	dst, err := filepath.Abs(filepath.Join(absRoot, filepath.FromSlash(cleanRel)))
-	if err != nil || !strings.HasPrefix(strings.ToLower(dst), strings.ToLower(absRoot)+string(os.PathSeparator)) {
-		http.NotFound(w, r)
-		return
-	}
-	fetcher := s.packImg
-	if fetcher == nil {
-		fetcher = newPackImageFetcher(4)
-	}
-	data, ct, err := fetcher.fetch(r.Context(), cleanRel, func(fctx context.Context) ([]byte, string, error) {
-		return s.Site.Fetch(fctx, "/"+cleanRel)
-	})
-	if err != nil || len(data) == 0 || len(data) > maxRemoteImgBytes {
-		w.Header().Set("Cache-Control", "no-store")
-		http.NotFound(w, r)
-		return
-	}
-	detected := detectRemoteImageMIME(data)
-	if ct == "" || !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		ct = detected
-	}
-	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		http.NotFound(w, r)
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err == nil {
-		if tmpFile, tErr := os.CreateTemp(filepath.Dir(dst), ".pack-*.tmp"); tErr == nil {
-			tmpPath := tmpFile.Name()
-			_, wErr := tmpFile.Write(data)
-			cErr := tmpFile.Close()
-			if wErr == nil && cErr == nil {
-				if rErr := os.Rename(tmpPath, dst); rErr != nil {
-					_ = os.Remove(tmpPath)
-				}
-			} else {
-				_ = os.Remove(tmpPath)
-			}
-		}
-	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "private, max-age=604800")
-	_, _ = w.Write(data)
+	s.serveCachedRemoteURL(w, r, targetURL)
 }
 
 func (s *Server) fileLocal(w http.ResponseWriter, r *http.Request) {

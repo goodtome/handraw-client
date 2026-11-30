@@ -417,7 +417,7 @@ async function openStyleDetail(id, ctx, onRefresh) {
       !isProtected && st.grid ? el("button", {
         type: "button",
         class: "btn btn-sm",
-        onClick: () => { showGrid = !showGrid; imgEl.src = packImg(showGrid ? st.grid : st.image); },
+        onClick: () => { showGrid = !showGrid; imgEl.src = packImg(showGrid ? st.grid : st.image, showGrid ? 960 : 480); },
       }, "切换四宫格参考图 / 单张示例图") : null,
       el("div", { class: "row" },
         el("span", { class: "badge badge-accent" }, st.number),

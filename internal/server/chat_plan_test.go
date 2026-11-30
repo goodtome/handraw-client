@@ -266,7 +266,48 @@ func TestStudioChatPlanNeverAutoFillsUserOnlyMoreSettings(t *testing.T) {
 
 func TestStudioChatPlanVerbatimVsDesignRequest(t *testing.T) {
 	var relayHits atomic.Int32
+	var siteHits atomic.Int32
 	var lastSystemPrompt string
+	var lastSiteReq map[string]any
+
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/studio/chat-plan" {
+			siteHits.Add(1)
+			lastSiteReq = nil
+			_ = json.NewDecoder(r.Body).Decode(&lastSiteReq)
+			msg, _ := lastSiteReq["message"].(string)
+			if strings.Contains(msg, "合理分段输出图片") {
+				_, _ = w.Write([]byte(`{
+					"ok": true,
+					"intent": "multi",
+					"designRequest": true,
+					"kind": "multi",
+					"reply": "已根据笔记内容合理拆分为 3 张图。",
+					"common": {"style1": "FA-001", "mode": "graphic-text", "ratio": "3:4"},
+					"items": [
+						{"index": 1, "title": "职场安全感痛点", "subject": "2026年职场最缺的是实打实的安全感"},
+						{"index": 2, "title": "4个行动建议", "subject": "每周复盘+每天30分钟练AI+守住底线+下班10分钟收尾"},
+						{"index": 3, "title": "行政朋友案例", "subject": "做了4年行政的朋友1个半月效率提升40%"}
+					]
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"ok": true,
+				"intent": "preserve_input",
+				"designRequest": false,
+				"kind": "single",
+				"reply": "已原样保留用户输入。",
+				"common": {"style1": "FA-001", "mode": "graphic-text", "ratio": "3:4"},
+				"items": [
+					{"index": 1, "title": "写生课", "subject": "站点若改写也会被客户端无损回填"}
+				]
+			}`))
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer mockSite.Close()
 
 	mockRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/chat/completions" {
@@ -281,15 +322,23 @@ func TestStudioChatPlanVerbatimVsDesignRequest(t *testing.T) {
 			if len(req.Messages) > 0 {
 				lastSystemPrompt = req.Messages[0].Content
 			}
-			// Simulate an over-eager LLM trying to rewrite the user's subject.
-			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"kind\":\"single\",\"reply\":\"已整理主题\",\"common\":{\"style1\":\"FA-001\",\"mode\":\"graphic-text\",\"ratio\":\"3:4\",\"colors\":[\"C-001\"]},\"items\":[{\"index\":1,\"title\":\"改写标题\",\"subject\":\"模型自作主张扩写的长画面描述\",\"displayCopy\":\"多余文字\"}]}"}}]}`))
+			last := req.Messages[len(req.Messages)-1].Content
+			switch {
+			case strings.Contains(last, "合理分段输出图片"):
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"intent\":\"multi\",\"kind\":\"multi\",\"reply\":\"已拆分为 4 张笔记配图\",\"common\":{\"style1\":\"FA-001\",\"mode\":\"graphic-text\",\"ratio\":\"3:4\"},\"items\":[{\"index\":1,\"title\":\"痛点引入\",\"subject\":\"不敢随便辞职，也不敢彻底摆烂\"},{\"index\":2,\"title\":\"成果复盘与AI工具\",\"subject\":\"每周1次成果复盘+每天30分钟精准练AI工具\"},{\"index\":3,\"title\":\"职业边界与收尾\",\"subject\":\"守住2条底线+下班前10分钟收尾\"},{\"index\":4,\"title\":\"真实案例\",\"subject\":\"4年行政朋友效率提升40%成为组里最稳的人\"}]}"}}]}`))
+			case strings.Contains(last, "帮我细化一下主题"):
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"intent\":\"design\",\"kind\":\"single\",\"reply\":\"已细化主题要点\",\"common\":{\"style1\":\"FA-001\",\"mode\":\"graphic-text\",\"ratio\":\"3:4\",\"colors\":[\"C-001\"]},\"items\":[{\"index\":1,\"title\":\"秋日咖啡馆\",\"subject\":\"秋日午后独立咖啡馆的温暖松弛感\",\"displayCopy\":\"\"}]}"}}]}`))
+			default:
+				// Simulate AI classifying intent=preserve_input even if its echoed subject drifted slightly.
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"intent\":\"preserve_input\",\"kind\":\"single\",\"reply\":\"已原样保留用户输入\",\"common\":{\"style1\":\"FA-001\",\"mode\":\"graphic-text\",\"ratio\":\"3:4\",\"colors\":[\"C-001\"]},\"items\":[{\"index\":1,\"title\":\"改写标题\",\"subject\":\"模型轻微改写的摘要\",\"displayCopy\":\"多余文字\"}]}"}}]}`))
+			}
 			return
 		}
 		w.WriteHeader(404)
 	}))
 	defer mockRelay.Close()
 
-	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	srv, _ := setupTestServer(t, mockSite.URL)
 	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
 	_ = secrets.Delete(secrets.SiteToken)
 	h := srv.Handler()
@@ -308,10 +357,48 @@ func TestStudioChatPlanVerbatimVsDesignRequest(t *testing.T) {
 		t.Fatalf("add provider failed: %d %s", rrProv.Code, rrProv.Body.String())
 	}
 
-	// 1. Plain input + locked style1 -> bypasses LLM completely, keeps text verbatim (#234).
-	plainText := "立秋的午后，一壶乌龙茶和两块桂花糕\n窗外有轻轻落下的银杏叶"
-	rrVerbatim := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
-		"message":  plainText,
+	// 1. Detailed prompt with "换位思考一下" in multi-turn chat + locked style1:
+	// goes to AI (no regex fast-path), and when AI returns intent=preserve_input,
+	// exact input is backfilled verbatim into items[0].subject (#243, handraw-web#643).
+	detailedPrompt := "画面：写生课上，模特坐在台上，画架上却是一张几乎全白的纸。\n文字：模特旁边的手写批注“没必要嘲笑我的长相，换位思考一下，你长成我这样你心里也不好受。”\n留白：整幅画布就是留白本体。"
+	rrPreserve := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":  detailedPrompt,
+		"modelRef": "verbatimrelay:gpt-4o-mini",
+		"history": []map[string]string{
+			{"role": "user", "content": "上一轮画了一只猫"},
+			{"role": "assistant", "content": "已规划上一轮单图方案"},
+		},
+		"selected": map[string]any{
+			"style1": "FA-001",
+			"mode":   "graphic-text",
+			"ratio":  "3:4",
+		},
+	})
+	if rrPreserve.Code != 200 {
+		t.Fatalf("preserve chat-plan status=%d body=%s", rrPreserve.Code, rrPreserve.Body.String())
+	}
+	var preserveRes chatPlanResponse
+	if err := json.Unmarshal(rrPreserve.Body.Bytes(), &preserveRes); err != nil {
+		t.Fatal(err)
+	}
+	if preserveRes.Source != "provider" || preserveRes.Intent != "preserve_input" || preserveRes.DesignRequest || preserveRes.Kind != "single" {
+		t.Fatalf("expected AI preserve_input response, got %+v", preserveRes)
+	}
+	if len(preserveRes.Items) != 1 || preserveRes.Items[0].Subject != detailedPrompt || preserveRes.Items[0].DisplayCopy != "" {
+		t.Fatalf("expected lossless verbatim subject %q, got %+v", detailedPrompt, preserveRes.Items)
+	}
+	if !strings.Contains(lastSystemPrompt, "多轮语义判别提醒") || !strings.Contains(lastSystemPrompt, "preserve_input") {
+		t.Fatalf("expected multi-turn intent reminder in system prompt, got:\n%s", lastSystemPrompt)
+	}
+	if relayHits.Load() != 1 {
+		t.Fatalf("expected 1 LLM call (no regex fast-path bypass), got %d", relayHits.Load())
+	}
+
+	// 2. Workplace multi-point note + "以上是笔记内容，帮我合理分段输出图片" with locked style1:
+	// MUST NOT skip AI or truncate items in applyOverrides (#243, handraw-web#644).
+	notePrompt := "不敢随便辞职，也不敢彻底摆烂。\n1. 每周1次成果复盘\n2. 每天30分钟精准练工具\n3. 明确2条底线\n4. 下班前10分钟做收尾\n以上是笔记内容，帮我合理分段输出图片"
+	rrNote := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":  notePrompt,
 		"modelRef": "verbatimrelay:gpt-4o-mini",
 		"selected": map[string]any{
 			"style1": "FA-001",
@@ -319,47 +406,58 @@ func TestStudioChatPlanVerbatimVsDesignRequest(t *testing.T) {
 			"ratio":  "3:4",
 		},
 	})
-	if rrVerbatim.Code != 200 {
-		t.Fatalf("verbatim chat-plan status=%d body=%s", rrVerbatim.Code, rrVerbatim.Body.String())
+	if rrNote.Code != 200 {
+		t.Fatalf("note multi chat-plan status=%d body=%s", rrNote.Code, rrNote.Body.String())
 	}
-	var verbatimRes chatPlanResponse
-	if err := json.Unmarshal(rrVerbatim.Body.Bytes(), &verbatimRes); err != nil {
+	var noteRes chatPlanResponse
+	if err := json.Unmarshal(rrNote.Body.Bytes(), &noteRes); err != nil {
 		t.Fatal(err)
 	}
-	if verbatimRes.Source != "verbatim" || verbatimRes.DesignRequest || verbatimRes.Kind != "single" {
-		t.Fatalf("expected verbatim bypass without design request, got %+v", verbatimRes)
-	}
-	if len(verbatimRes.Items) != 1 || verbatimRes.Items[0].Subject != plainText {
-		t.Fatalf("expected verbatim subject %q, got %+v", plainText, verbatimRes.Items)
-	}
-	if relayHits.Load() != 0 {
-		t.Fatalf("expected 0 LLM calls on locked-style verbatim pass-through, got %d", relayHits.Load())
+	if noteRes.Kind != "multi" || noteRes.Intent != "multi" || !noteRes.DesignRequest || len(noteRes.Items) != 4 {
+		t.Fatalf("expected 4 AI-segmented cards without truncation, got %+v", noteRes)
 	}
 
-	// 2. Plain input + no style selected -> LLM may pick style/colors, but subject stays strictly verbatim (#234).
-	rrNoStyle := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
-		"message":  "云中雀",
-		"modelRef": "verbatimrelay:gpt-4o-mini",
-		"selected": map[string]any{},
+	// 3. Site (cloud) mode: must NOT send local regex designRequest=true for "换位思考一下",
+	// and must NOT crush multi-card site responses back into 1 card (#243).
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_ai_intent")
+	rrSitePreserve := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message": detailedPrompt,
+		"history": []map[string]string{
+			{"role": "user", "content": "上一轮画了一只猫"},
+			{"role": "assistant", "content": "已规划上一轮"},
+		},
+		"selected": map[string]any{"style1": "FA-001", "mode": "graphic-text"},
 	})
-	if rrNoStyle.Code != 200 {
-		t.Fatalf("no-style chat-plan status=%d body=%s", rrNoStyle.Code, rrNoStyle.Body.String())
+	if rrSitePreserve.Code != 200 {
+		t.Fatalf("site preserve status=%d body=%s", rrSitePreserve.Code, rrSitePreserve.Body.String())
 	}
-	var noStyleRes chatPlanResponse
-	if err := json.Unmarshal(rrNoStyle.Body.Bytes(), &noStyleRes); err != nil {
-		t.Fatal(err)
+	if _, forwarded := lastSiteReq["designRequest"]; forwarded {
+		t.Fatalf("expected site request not to force designRequest via local regex, got %#v", lastSiteReq)
 	}
-	if noStyleRes.DesignRequest {
-		t.Fatalf("expected DesignRequest=false for plain input, got true")
-	}
-	if len(noStyleRes.Items) != 1 || noStyleRes.Items[0].Subject != "云中雀" || noStyleRes.Items[0].DisplayCopy != "" {
-		t.Fatalf("expected subject pinned verbatim to 云中雀, got %+v", noStyleRes.Items)
-	}
-	if relayHits.Load() != 1 {
-		t.Fatalf("expected 1 LLM call to pick style, got %d", relayHits.Load())
+	var sitePreserveRes chatPlanResponse
+	_ = json.Unmarshal(rrSitePreserve.Body.Bytes(), &sitePreserveRes)
+	if sitePreserveRes.Source != "site" || sitePreserveRes.Intent != "preserve_input" || len(sitePreserveRes.Items) != 1 || sitePreserveRes.Items[0].Subject != detailedPrompt {
+		t.Fatalf("expected site preserve_input verbatim backfill, got %+v", sitePreserveRes)
 	}
 
-	// 3. Explicit design request -> DesignRequest=true, LLM refines theme ONLY and system prompt forbids scene design (#234).
+	rrSiteNote := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":  notePrompt,
+		"selected": map[string]any{"style1": "FA-001", "mode": "graphic-text"},
+	})
+	if rrSiteNote.Code != 200 {
+		t.Fatalf("site note multi status=%d body=%s", rrSiteNote.Code, rrSiteNote.Body.String())
+	}
+	var siteNoteRes chatPlanResponse
+	_ = json.Unmarshal(rrSiteNote.Body.Bytes(), &siteNoteRes)
+	if siteNoteRes.Source != "site" || siteNoteRes.Kind != "multi" || len(siteNoteRes.Items) != 3 {
+		t.Fatalf("expected site multi-card note plan preserved intact, got %+v", siteNoteRes)
+	}
+	if siteHits.Load() != 2 {
+		t.Fatalf("expected 2 site chat-plan calls, got %d", siteHits.Load())
+	}
+	_ = secrets.Delete(secrets.SiteToken)
+
+	// 4. Explicit design request -> DesignRequest=true, LLM refines theme ONLY and system prompt forbids scene design (#234, #243).
 	rrDesign := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
 		"message":  "帮我细化一下主题：秋日独立咖啡馆",
 		"modelRef": "verbatimrelay:gpt-4o-mini",
@@ -372,14 +470,14 @@ func TestStudioChatPlanVerbatimVsDesignRequest(t *testing.T) {
 	if err := json.Unmarshal(rrDesign.Body.Bytes(), &designRes); err != nil {
 		t.Fatal(err)
 	}
-	if !designRes.DesignRequest {
-		t.Fatalf("expected DesignRequest=true for explicit design request")
+	if !designRes.DesignRequest || designRes.Intent != "design" || designRes.Items[0].Subject != "秋日午后独立咖啡馆的温暖松弛感" {
+		t.Fatalf("expected DesignRequest=true with AI refined theme, got %+v", designRes)
 	}
 	if !strings.Contains(lastSystemPrompt, "不要在提示词里设计画面") || !strings.Contains(lastSystemPrompt, "生图模型的事情") {
 		t.Fatalf("expected system prompt to forbid visual scene design, got:\n%s", lastSystemPrompt)
 	}
 
-	// 4. Offline expandTheme returns trimmed theme verbatim instead of injecting boilerplate scene layout (#234).
+	// 5. Offline expandTheme returns trimmed theme verbatim instead of injecting boilerplate scene layout (#234).
 	srvOffline, _ := setupTestServer(t, "http://127.0.0.1:1")
 	rrExpand := doReq(t, srvOffline.Handler(), srvOffline.Token, "POST", "/api/prompt/expand", map[string]any{
 		"theme": "  雨后青石板小巷  ",

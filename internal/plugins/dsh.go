@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -306,14 +307,32 @@ func analyzeDSHCompat(dir string, meta *DSHMeta) (string, []string) {
 		if rel == "" {
 			return ""
 		}
-		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(rel)))
 		if err != nil {
 			return ""
 		}
-		if len(b) > 512*1024 {
-			b = b[:512*1024]
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return ""
 		}
-		return string(b)
+		const chunk = 512 * 1024
+		size := st.Size()
+		if size <= chunk*2 {
+			b, err := io.ReadAll(f)
+			if err != nil {
+				return ""
+			}
+			return string(b)
+		}
+		// Large bundled plugins (e.g. esbuild multi-MB bundles) place entrypoints
+		// and Cordis inject declarations near the tail; scan both head and tail (#239).
+		head := make([]byte, chunk)
+		nHead, _ := io.ReadFull(f, head)
+		tail := make([]byte, chunk)
+		_, _ = f.Seek(size-chunk, io.SeekStart)
+		nTail, _ := io.ReadFull(f, tail)
+		return string(head[:nHead]) + "\n" + string(tail[:nTail])
 	}
 
 	hostText := scanFile(meta.HostEntry)
@@ -322,6 +341,16 @@ func analyzeDSHCompat(dir string, meta *DSHMeta) (string, []string) {
 	if strings.Contains(clientText, "ui-conversation") || strings.Contains(clientText, "useSession(") {
 		unsupported = true
 		reasons = append(reasons, "前端依赖 DSH 对话会话上下文 (useSession)")
+	}
+	var coreDeps []string
+	for _, svc := range []string{"sessionController", "workspaceController", "typertGateway"} {
+		if strings.Contains(hostText, `"`+svc+`"`) || strings.Contains(hostText, `'`+svc+`'`) {
+			coreDeps = append(coreDeps, svc)
+		}
+	}
+	if len(coreDeps) > 0 {
+		unsupported = true
+		reasons = append(reasons, "依赖完整 DSH 会话/工作区运行时 ("+strings.Join(coreDeps, " / ")+")，需在完整 DSH 中运行")
 	}
 	if strings.Contains(hostText, "remote.session") || strings.Contains(hostText, "'remote'") || strings.Contains(hostText, "\"remote\"") {
 		partial = true

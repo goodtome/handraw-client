@@ -72,6 +72,17 @@ func TestDSHManifestInstallLocalAndCompat(t *testing.T) {
 	if err != nil || cu.DSH == nil || cu.DSH.Compat != "unsupported" {
 		t.Fatalf("expected unsupported compat, got %+v err=%v", cu.DSH, err)
 	}
+
+	// 4. Large (>1MB) host bundle with tail-end DSH sessionController / workspaceController / typertGateway (#239).
+	srcBig := t.TempDir()
+	_ = os.WriteFile(filepath.Join(srcBig, "package.json"), []byte(`{"name":"@xmanrui/dsh-im-test","version":"1.0.0","exports":{".":"./host.js","./client":"./client.js"},"dsh":{"client":{"platform":"web","inject":["@deepseek-ai/dsh-client-locale","@deepseek-ai/dsh-client-connection"]}}}`), 0o644)
+	bigBundle := strings.Repeat("// filler\n", 140000) + `export const inject=["connection","credentials","typertGateway"];export function apply(ctx){ctx.inject(["sessionController","workspaceController"],()=>{});}`
+	_ = os.WriteFile(filepath.Join(srcBig, "host.js"), []byte(bigBundle), 0o644)
+	_ = os.WriteFile(filepath.Join(srcBig, "client.js"), []byte(`window.__ModuleLoader__.load({id:'im',factory:()=>({})})`), 0o644)
+	cb, err := ReadCommunity(srcBig)
+	if err != nil || cb.DSH == nil || cb.DSH.Compat != "unsupported" || len(cb.DSH.CompatReasons) == 0 {
+		t.Fatalf("expected large bundle with DSH sessionController/workspaceController to be unsupported, got %+v err=%v", cb.DSH, err)
+	}
 }
 
 func samePath(t *testing.T, a, b string) bool {

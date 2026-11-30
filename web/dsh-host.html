@@ -202,8 +202,142 @@
       };
 
       const disposers = [];
-      let mainComponent = null;
+      const mainPanels = new Map();
+      const fallbackPanels = [];
+      let activePanelKey = '';
       let panelLabel = '';
+      const panelListeners = new Set();
+      function notifyPanels() {
+        panelListeners.forEach((fn) => { try { fn(); } catch {} });
+      }
+
+      // Event emitter + service registry for DSH 0.2.x client plugins (#239).
+      const eventListeners = new Map();
+      const providedServices = new Map();
+      const injectWaiters = [];
+
+      function emitEvent(ev, ...args) {
+        const set = eventListeners.get(ev);
+        if (!set) return;
+        set.forEach((fn) => { try { fn(...args); } catch {} });
+      }
+
+      function onEvent(ev, fn) {
+        if (typeof fn !== 'function') return () => {};
+        let set = eventListeners.get(ev);
+        if (!set) {
+          set = new Set();
+          eventListeners.set(ev, set);
+        }
+        set.add(fn);
+        const off = () => set.delete(fn);
+        disposers.push(off);
+        return off;
+      }
+
+      // DSH 0.2.x locale service shim (ctx.locale.register / bind / getLocale / setLocale).
+      const localeDicts = new Map(); // ns -> { lang -> Record<string, string> }
+      let activeLocale = (navigator.language || 'zh').toLowerCase().startsWith('en') ? 'en' : 'zh';
+      const locale = {
+        register(ns, dicts) {
+          if (!ns || !dicts || typeof dicts !== 'object') return () => {};
+          let bucket = localeDicts.get(ns);
+          if (!bucket) {
+            bucket = {};
+            localeDicts.set(ns, bucket);
+          }
+          const addedLangs = [];
+          for (const [lang, entries] of Object.entries(dicts)) {
+            if (!entries || typeof entries !== 'object') continue;
+            const norm = String(lang).toLowerCase();
+            bucket[norm] = Object.assign({}, bucket[norm] || {}, entries);
+            addedLangs.push(norm);
+          }
+          return () => {
+            if (localeDicts.get(ns) === bucket && addedLangs.length) {
+              // Keep safe on hot unregister.
+            }
+          };
+        },
+        bind(ns) {
+          return (key, params) => {
+            const bucket = localeDicts.get(ns) || {};
+            const baseLang = activeLocale.split('-')[0];
+            const dict = bucket[activeLocale] || bucket[baseLang] || bucket.zh || bucket['zh-cn'] || bucket.en || {};
+            let text = Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : String(key ?? '');
+            if (params && typeof params === 'object') {
+              text = String(text).replace(/\{([^}]+)\}/g, (_, k) =>
+                Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : `{${k}}`
+              );
+            }
+            return text;
+          };
+        },
+        getLocale() {
+          return { active: activeLocale, default: 'zh', supported: ['zh', 'en'] };
+        },
+        setLocale(next) {
+          const norm = String(next || '').trim().toLowerCase();
+          if (!norm || norm === activeLocale) return;
+          activeLocale = norm;
+          emitEvent('locale/change', { active: activeLocale });
+        },
+      };
+
+      // DSH 0.2.x connection.rpc.call shim routed through local handraw-client auth token.
+      let rpcSeq = 0;
+      const connection = {
+        rpc: {
+          async call(basePath, method, payload, signal) {
+            const base = String(basePath || '/api').replace(/\/+$/, '');
+            const ep = String(method || '').replace(/^\/+/, '');
+            const url = `${base}/${ep}`;
+            const rpcId = `dsh-rpc-${Date.now().toString(36)}-${++rpcSeq}`;
+            const token = readCookie('hw');
+            const headers = { 'Content-Type': 'application/json' };
+            if (token) headers['X-Handraw-Token'] = token;
+            const res = await fetch(url, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ type: 'client-request', rpcId, method: ep, payload }),
+              signal,
+            });
+            if (!res.ok) {
+              const err = new Error(`transport failure for ${url}: HTTP ${res.status}`);
+              err.status = res.status;
+              throw err;
+            }
+            const data = await res.json();
+            if (data && data.type === 'server-response' && Object.prototype.hasOwnProperty.call(data, 'result')) {
+              return data.result;
+            }
+            return data;
+          },
+        },
+      };
+
+      const layout = {
+        selectPanel(key) {
+          if (!key) return;
+          activePanelKey = String(key);
+          notifyPanels();
+        },
+        currentPanel() {
+          return activePanelKey;
+        },
+      };
+
+      const workspaces = {
+        async pickDirectory() {
+          const token = readCookie('hw');
+          const headers = { 'Content-Type': 'application/json' };
+          if (token) headers['X-Handraw-Token'] = token;
+          const res = await fetch('/api/host/pick-directory', { method: 'POST', headers, body: '{}' });
+          if (!res.ok) throw new Error('无法打开系统目录选择器');
+          const data = await res.json();
+          return data?.path || null;
+        },
+      };
 
       const slots = {
         inject(slotName, fn) {
@@ -215,26 +349,100 @@
         register(meta, Component) {
           const name = meta && meta.name;
           if (name === 'main' && Component) {
-            mainComponent = Component;
-          } else if (name === 'sidebar.panellist' && meta) {
+            const key = String((meta && (meta.key || meta.id)) || `main-${mainPanels.size}`);
+            const entry = { key, meta, Component };
+            mainPanels.set(key, entry);
+            if (!activePanelKey) activePanelKey = key;
+            notifyPanels();
+            return () => {
+              if (mainPanels.get(key) === entry) {
+                mainPanels.delete(key);
+                if (activePanelKey === key) {
+                  const first = mainPanels.keys().next();
+                  activePanelKey = first.done ? '' : first.value;
+                }
+                notifyPanels();
+              }
+            };
+          }
+          if (name === 'settings.section' && Component) {
+            const entry = { key: String((meta && (meta.id || meta.key)) || `settings-${fallbackPanels.length}`), meta, Component };
+            fallbackPanels.push(entry);
+            notifyPanels();
+            return () => {
+              const idx = fallbackPanels.indexOf(entry);
+              if (idx >= 0) {
+                fallbackPanels.splice(idx, 1);
+                notifyPanels();
+              }
+            };
+          }
+          if (name === 'sidebar.panellist' && meta) {
             try {
               panelLabel = typeof meta.label === 'function' ? String(meta.label() || '') : String(meta.label || '');
             } catch {}
           }
-          return () => {
-            if (name === 'main' && mainComponent === Component) mainComponent = null;
-          };
+          return () => {};
         },
       };
+
+      function getService(name) {
+        if (name === 'slots') return slots;
+        if (name === 'locale') return locale;
+        if (name === 'connection') return connection;
+        if (name === 'layout') return layout;
+        if (name === 'workspaces' || name === 'uiWorkspace') return workspaces;
+        if (name === 'handraw') return window.handraw;
+        return providedServices.get(name);
+      }
+
+      function flushInjectWaiters() {
+        for (let i = injectWaiters.length - 1; i >= 0; i--) {
+          const w = injectWaiters[i];
+          if (w.called) {
+            injectWaiters.splice(i, 1);
+            continue;
+          }
+          if (w.deps.every((d) => getService(d) !== undefined)) {
+            w.called = true;
+            injectWaiters.splice(i, 1);
+            try {
+              const off = w.fn(ctx);
+              if (typeof off === 'function') disposers.push(off);
+            } catch {}
+          }
+        }
+      }
 
       const ctx = {
         name: pluginId,
         slots,
+        locale,
+        connection,
+        layout,
+        workspaces,
         handraw: window.handraw,
-        get(name) {
-          if (name === 'slots') return slots;
-          if (name === 'handraw') return window.handraw;
-          return undefined;
+        get: getService,
+        on: onEvent,
+        emit: emitEvent,
+        provide(name, value) {
+          providedServices.set(name, value);
+          disposers.push(() => {
+            if (providedServices.get(name) === value) providedServices.delete(name);
+          });
+          flushInjectWaiters();
+        },
+        inject(deps, fn) {
+          if (typeof fn !== 'function') return () => {};
+          const list = Array.isArray(deps) ? deps : Object.keys(deps || {});
+          if (list.every((d) => getService(d) !== undefined)) {
+            const off = fn(ctx);
+            if (typeof off === 'function') disposers.push(off);
+            return typeof off === 'function' ? off : () => {};
+          }
+          const waiter = { deps: list, fn, called: false };
+          injectWaiters.push(waiter);
+          return () => { waiter.called = true; };
         },
         effect(fn) {
           if (typeof fn !== 'function') return () => {};
@@ -243,6 +451,33 @@
           return typeof off === 'function' ? off : () => {};
         },
       };
+
+      function resolveActivePanel() {
+        if (activePanelKey && mainPanels.has(activePanelKey)) {
+          return mainPanels.get(activePanelKey);
+        }
+        const firstMain = mainPanels.values().next();
+        if (!firstMain.done) return firstMain.value;
+        return fallbackPanels[0] || null;
+      }
+
+      function DshHostApp() {
+        const [, forceTick] = React.useState(0);
+        React.useEffect(() => {
+          const onChange = () => forceTick((n) => n + 1);
+          panelListeners.add(onChange);
+          return () => panelListeners.delete(onChange);
+        }, []);
+        const entry = resolveActivePanel();
+        if (!entry) return null;
+        let injectedProps = {};
+        if (entry.meta && typeof entry.meta.inject === 'function') {
+          try {
+            injectedProps = entry.meta.inject() || {};
+          } catch {}
+        }
+        return React.createElement(entry.Component, injectedProps);
+      }
 
       window.addEventListener('beforeunload', () => {
         for (let i = disposers.length - 1; i >= 0; i--) {
@@ -305,8 +540,8 @@
               target(ctx);
             }
           }
-          if (!mainComponent) {
-            showError('插件未注册主界面面板', '插件未向 ctx.slots 注册 main 视图组件。');
+          if (!resolveActivePanel()) {
+            showError('插件未注册主界面面板', '插件未向 ctx.slots 注册 main 或 settings.section 视图组件。');
             return;
           }
           if (panelLabel && window.parent && window.parent !== window) {
@@ -316,7 +551,7 @@
           }
           const root = ReactDOM.createRoot(rootEl);
           root.render(
-            React.createElement(PluginErrorBoundary, null, React.createElement(mainComponent, null))
+            React.createElement(PluginErrorBoundary, null, React.createElement(DshHostApp, null))
           );
         } catch (err) {
           showError('DSH 插件初始化失败', err && (err.stack || err.message || String(err)));

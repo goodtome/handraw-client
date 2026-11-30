@@ -384,7 +384,12 @@ function openManualInstallPluginModal(root, ctx, onInstalled) {
         ctx?.refreshNav?.();
         closeModal();
         const name = res?.plugin?.name || res?.plugin?.id || "插件";
-        toast(res?.plugin?.enabled ? `已安装并启用「${name}」` : `已安装「${name}」（可在已安装列表中启用）`);
+        if (res?.plugin?.dsh?.compat === "unsupported") {
+          const why = (res.plugin.dsh.compatReasons || []).join("；");
+          toast(`已安装「${name}」，但需完整 DSH 运行时${why ? `（${why}）` : ""}`);
+        } else {
+          toast(res?.plugin?.enabled ? `已安装并启用「${name}」` : `已安装「${name}」（可在已安装列表中启用）`);
+        }
         if (onInstalled) {
           onInstalled(res);
         } else {

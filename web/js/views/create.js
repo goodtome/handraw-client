@@ -16,6 +16,7 @@ import {
   choices,
   extraInstructions,
   field,
+  isLogoLayout,
   ratioToCss,
   recipeControls,
   resourceId,
@@ -528,7 +529,7 @@ export async function renderCreate(root, ctx, params = {}) {
     selectedSlotBox.appendChild(head);
 
     const isDirectSlot = Boolean(turn.directPrompt || state.directPrompt);
-    if (!isDirectSlot && state.mode !== "pure-image") {
+    if (!isDirectSlot && (state.mode !== "pure-image" || isLogoLayout(state.layout, layouts) || isLogoLayout(item.layout, layouts))) {
       const itemLayoutPicker = resourcePicker(
         "本图图型",
         layouts,
@@ -537,6 +538,11 @@ export async function renderCreate(root, ctx, params = {}) {
           item.layout = lid || "";
           const found = layouts.find((l) => resourceId(l) === lid);
           item.layoutName = found ? resourceName(found) : "";
+          if (isLogoLayout(lid, layouts) && state.mode !== "pure-image") {
+            state.mode = "pure-image";
+            controls.sync();
+            toast("已选中 Logo 设计图型，已强制切换为纯图模式");
+          }
           renderPlanStrip();
           renderStage(true);
           session.persist();
@@ -1831,7 +1837,7 @@ export async function renderCreate(root, ctx, params = {}) {
       title: `第 ${nextNum} 张`,
       subject: "",
       displayCopy: "",
-      layout: state.mode === "pure-image" ? "" : (state.layout || ""),
+      layout: (state.mode === "pure-image" && !isLogoLayout(state.layout, layouts)) ? "" : (state.layout || ""),
       layoutName: "",
       ratio: state.ratio || turn.common?.ratio || "3:4",
       mood: "",
@@ -1951,6 +1957,9 @@ export async function renderCreate(root, ctx, params = {}) {
       if (seq !== rollSeq) return;
       state.style = rnd.style?.number || state.style;
       state.layout = rnd.layout?.id || "";
+      if (isLogoLayout(state.layout, layouts)) {
+        state.mode = "pure-image";
+      }
       state.color = rnd.color?.id || "";
       state.tone = rnd.tone?.id || "";
       syncLeftControls();
@@ -2191,7 +2200,7 @@ export async function renderCreate(root, ctx, params = {}) {
         selected: {
           style1: state.style || "",
           style2: state.fusion ? (state.style2 || "") : "",
-          layout: state.mode === "pure-image" ? "" : (state.layout || ""),
+          layout: (state.mode === "pure-image" && !isLogoLayout(state.layout, layouts)) ? "" : (state.layout || ""),
           colors: state.color ? splitTokens(state.color) : [],
           tones: state.tone ? [state.tone] : [],
           moods: state.mood ? splitTokens(state.mood) : [],
@@ -2298,17 +2307,20 @@ export async function renderCreate(root, ctx, params = {}) {
       const baseExtra = extraInstructions(state);
       payloadItems = targetItems.map((it) => {
         const mergedMood = state.mood || "";
+        const rawItemLayout = it.layout || state.layout || "";
+        const itemIsLogo = isLogoLayout(rawItemLayout, layouts);
+        const itemMode = itemIsLogo ? "pure-image" : effectiveMode;
         return {
           theme: it.subject || turn.userMessage || "手绘插画",
           style: effectiveStyle,
           style2: effectiveStyle2,
-          layout: effectiveMode === "pure-image" ? "" : (it.layout || state.layout || ""),
+          layout: (itemMode === "pure-image" && !itemIsLogo) ? "" : rawItemLayout,
           color: effectiveColor,
           tone: effectiveTone,
           mood: mergedMood,
           ratio: it.ratio || state.ratio || "3:4",
-          text: effectiveMode === "pure-image" ? "" : (it.displayCopy || ""),
-          mode: effectiveMode,
+          text: itemMode === "pure-image" ? "" : (it.displayCopy || ""),
+          mode: itemMode,
           redraw: Boolean(state.redraw),
           extra: baseExtra,
         };

@@ -28,7 +28,7 @@ const state = {
 const layoutNames = {
   community: "社区共享",
   "comic-storyboard": "漫画分镜", ecommerce: "电商图型",
-  infographic: "信息图", "ip-character": "角色设计", "social-card": "社媒卡片",
+  infographic: "信息图", "ip-character": "角色设计", logo: "Logo 设计", "social-card": "社媒卡片",
 };
 const assetNames = { character: "角色", prop: "道具", scene: "场景" };
 

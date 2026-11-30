@@ -589,7 +589,7 @@ func builtinEntries(p *resources.Pack) []galleryEntry {
 	layouts := make([]Item, 0, len(p.Layouts))
 	layoutCatNames := map[string]string{
 		"social-card": "社媒卡片", "infographic": "信息图", "comic-storyboard": "漫画分镜",
-		"ip-character": "角色设计", "ecommerce": "电商图型",
+		"ip-character": "角色设计", "ecommerce": "电商图型", "logo": "Logo 设计",
 	}
 	for _, l := range p.Layouts {
 		imgPath := resolvePackImage(p, l.Image)

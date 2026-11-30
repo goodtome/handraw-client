@@ -179,3 +179,38 @@ func TestAgainstPython(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildLogoLayoutForcesPureImageMode(t *testing.T) {
+	dir := t.TempDir()
+	if err := resources.EnsureBuiltin(dir); err != nil {
+		t.Fatalf("EnsureBuiltin failed: %v", err)
+	}
+	p, err := resources.Load(dir)
+	if err != nil {
+		t.Fatalf("resources.Load failed: %v", err)
+	}
+	rules := DefaultRules()
+	res, err := Build(p, rules, Input{
+		Style:  "FA-002",
+		Layout: "LG-001",
+		Color:  "C-01",
+		Theme:  "手绘风咖啡馆品牌标志",
+		Mode:   "graphic-text", // Even if caller asks for graphic-text, Logo layout must stay pure-image!
+	})
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	if res.GraphicText {
+		t.Fatalf("expected GraphicText=false for logo layout, got true")
+	}
+	if strings.Contains(res.Primary, rules.GraphicTextSuffix) || strings.Contains(res.Primary, "文字参与构图") {
+		t.Fatalf("logo layout prompt must NOT include GraphicTextSuffix, got: %s", res.Primary)
+	}
+	if !strings.Contains(res.Primary, rules.LogoDesignInstruction) {
+		t.Fatalf("logo layout prompt must include LogoDesignInstruction %q, got: %s", rules.LogoDesignInstruction, res.Primary)
+	}
+	if !strings.Contains(res.Primary, "独立图形标志") {
+		t.Fatalf("logo layout prompt must include layout definition, got: %s", res.Primary)
+	}
+}
+

@@ -141,9 +141,9 @@ func TestBuiltinHandrawSkillAndDynamicUpdate(t *testing.T) {
 		case "/fail/version.json", "/fail/SKILL.md":
 			http.Error(w, "upstream down", http.StatusInternalServerError)
 		case "/ok/version.json":
-			_, _ = w.Write([]byte(`{"version":"2.1.0"}`))
+			_, _ = w.Write([]byte(`{"version":"9.9.0"}`))
 		case "/ok/SKILL.md":
-			_, _ = w.Write([]byte("---\nname: handraw-skill\ndisplay_name: 手绘skill\ndescription: 新版手绘技能说明\nversion: 2.1.0\n---\n\n# Hand-drawn Style Prompter v2.1.0\n\n动态热更新内容生效。"))
+			_, _ = w.Write([]byte("---\nname: handraw-skill\ndisplay_name: 手绘skill\ndescription: 新版手绘技能说明\nversion: 9.9.0\n---\n\n# Hand-drawn Style Prompter v9.9.0\n\n动态热更新内容生效。"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -164,15 +164,15 @@ func TestBuiltinHandrawSkillAndDynamicUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckUpdate failed: %v", err)
 	}
-	if !chk.UpdateAvailable || chk.LatestVersion != "2.1.0" {
-		t.Fatalf("expected UpdateAvailable=true latest=2.1.0, got %+v", chk)
+	if !chk.UpdateAvailable || chk.LatestVersion != "9.9.0" {
+		t.Fatalf("expected UpdateAvailable=true latest=9.9.0, got %+v", chk)
 	}
 
 	updated, changed, err := mgr.Update(context.Background(), BuiltinHandrawSkillID)
 	if err != nil {
 		t.Fatalf("Update failed: %v", err)
 	}
-	if !changed || updated.Version != "2.1.0" || updated.UpdateAvailable {
+	if !changed || updated.Version != "9.9.0" || updated.UpdateAvailable {
 		t.Fatalf("unexpected updated skill: changed=%v sk=%+v", changed, updated)
 	}
 	if !strings.Contains(updated.Body, "动态热更新内容生效") {

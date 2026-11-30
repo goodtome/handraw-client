@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/yang0/handraw-client/internal/prompt"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/settings"
@@ -1145,14 +1146,20 @@ func (c *chatExecContext) runTool(ctx context.Context, name, rawArgs string) (st
 					stID = defStyle
 				}
 				layID := strings.TrimSpace(it.Layout)
-				if m == "pure-image" {
-					layID = ""
-				} else if p != nil && layID != "" {
+				isLogo := prompt.IsLogoLayoutID(layID)
+				if p != nil && layID != "" {
 					if found, ok := p.Layout(layID); ok {
 						layID = found.ID
+						isLogo = prompt.IsLogoLayout(found)
 					} else {
 						layID = ""
+						isLogo = false
 					}
+				}
+				if isLogo {
+					m = "pure-image"
+				} else if m == "pure-image" {
+					layID = ""
 				}
 				genItems = append(genItems, map[string]any{
 					"theme":  firstStr(strings.TrimSpace(it.Theme), strings.TrimSpace(it.Prompt)),

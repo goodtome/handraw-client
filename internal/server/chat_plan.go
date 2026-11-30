@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yang0/handraw-client/internal/prompt"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/settings"
@@ -326,7 +327,9 @@ func normalizeChatSelected(sel chatPlanSelected) chatPlanSelected {
 	sel.Style1 = strings.TrimSpace(sel.Style1)
 	sel.Style2 = strings.TrimSpace(sel.Style2)
 	sel.Layout = strings.TrimSpace(sel.Layout)
-	if strings.TrimSpace(sel.Mode) != "" {
+	if prompt.IsLogoLayoutID(sel.Layout) {
+		sel.Mode = "pure-image"
+	} else if strings.TrimSpace(sel.Mode) != "" {
 		sel.Mode = normalizeChatMode(sel.Mode)
 	}
 	sel.Ratio = strings.TrimSpace(sel.Ratio)
@@ -722,16 +725,37 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 			}
 		}
 		it.Ratio = normalizeChatRatio(it.Ratio, resp.Common.Ratio)
-		if resp.Common.Mode == "pure-image" {
+		lid := firstStr(it.Layout, sel.Layout)
+		isLogo := prompt.IsLogoLayoutID(lid)
+		if !isLogo && p != nil && lid != "" {
+			if l, ok := p.Layout(lid); ok && prompt.IsLogoLayout(l) {
+				isLogo = true
+			}
+		}
+		if isLogo {
+			resp.Common.Mode = "pure-image"
+		}
+		if resp.Common.Mode == "pure-image" && !isLogo {
 			it.Layout = ""
 			it.LayoutName = ""
 			it.DisplayCopy = ""
 		} else {
-			lid := firstStr(it.Layout, sel.Layout)
+			if isLogo {
+				it.DisplayCopy = ""
+			}
 			if lid != "" {
-				if l, ok := p.Layout(lid); ok {
-					it.Layout = l.ID
-					it.LayoutName = firstStr(l.Name, l.ID)
+				if p != nil {
+					if l, ok := p.Layout(lid); ok {
+						it.Layout = l.ID
+						it.LayoutName = firstStr(l.Name, l.ID)
+					} else if looksLikeProtectedCode(lid) {
+						code := strings.ToUpper(strings.TrimSpace(lid))
+						it.Layout = code
+						it.LayoutName = firstStr(it.LayoutName, code)
+					} else {
+						it.Layout = ""
+						it.LayoutName = ""
+					}
 				} else if looksLikeProtectedCode(lid) {
 					code := strings.ToUpper(strings.TrimSpace(lid))
 					it.Layout = code

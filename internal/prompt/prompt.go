@@ -16,16 +16,27 @@ import (
 // Rules are the data-driven parts of the Skill's prompt builder. Defaults
 // mirror prompt_style.py; a resource pack's prompt_rules.json overrides them.
 type Rules struct {
-	ReferenceIsolationZh string   `json:"reference_isolation_zh"`
-	ReferenceIsolationEn string   `json:"reference_isolation_en"`
-	GraphicTextSuffix    string   `json:"graphic_text_suffix"`
-	RedrawZh             string   `json:"redraw_instruction_zh"`
-	RedrawEn             string   `json:"redraw_instruction_en"`
-	NegativeWords        []string `json:"negative_trait_words"`
-	NegativeRegex        string   `json:"negative_trait_regex"`
-	KeepRawStyles        []string `json:"keep_raw_styles"`
-	PlaceholderZh        string   `json:"theme_placeholder_zh"`
-	PlaceholderEn        string   `json:"theme_placeholder_en"`
+	ReferenceIsolationZh  string   `json:"reference_isolation_zh"`
+	ReferenceIsolationEn  string   `json:"reference_isolation_en"`
+	GraphicTextSuffix     string   `json:"graphic_text_suffix"`
+	LogoDesignInstruction string   `json:"logo_design_instruction"`
+	RedrawZh              string   `json:"redraw_instruction_zh"`
+	RedrawEn              string   `json:"redraw_instruction_en"`
+	NegativeWords         []string `json:"negative_trait_words"`
+	NegativeRegex         string   `json:"negative_trait_regex"`
+	KeepRawStyles         []string `json:"keep_raw_styles"`
+	PlaceholderZh         string   `json:"theme_placeholder_zh"`
+	PlaceholderEn         string   `json:"theme_placeholder_en"`
+}
+
+// IsLogoLayoutID reports whether a layout code belongs to the LG-* logo category.
+func IsLogoLayoutID(id string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(id)), "LG-")
+}
+
+// IsLogoLayout reports whether a Layout is a logo design layout.
+func IsLogoLayout(l resources.Layout) bool {
+	return strings.EqualFold(strings.TrimSpace(l.Category), "logo") || IsLogoLayoutID(l.ID)
 }
 
 func DefaultRules() Rules {
@@ -37,8 +48,9 @@ func DefaultRules() Rules {
 			"material texture, color tendencies, and overall visual language. Do not use, copy, or carry over any subject, person, animal, " +
 			"clothing, prop, action, pose, setting, background, composition, layout, text, or story from the reference image. " +
 			"The user's written theme is the sole source for the image content.",
-		GraphicTextSuffix: "【图片必须有文字。 如果主题直白包含画面元素那就按主题出图，文案由你来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果文案较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】",
-		RedrawZh:          "【请只提取人物的五官特征和姿态，场景轮廓，在画风上严格按 选择的风格重新画，不要在原照片上加质感。】",
+		GraphicTextSuffix:     "【图片必须有文字。 如果主题直白包含画面元素那就按主题出图，文案由你来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果文案较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】",
+		LogoDesignInstruction: "【高级logo设计，极具设计感】",
+		RedrawZh:              "【请只提取人物的五官特征和姿态，场景轮廓，在画风上严格按 选择的风格重新画，不要在原照片上加质感。】",
 		RedrawEn:          "[Extract only the character's facial features and posture, and the scene contours. Strictly redraw from scratch according to the selected style; do not add texture or filters onto the original photo.]",
 		NegativeWords:     []string{"避免", "不要", "不准", "禁止"},
 		NegativeRegex:     `无(?:写实纹理|精细材质|真实纹理)`,
@@ -94,6 +106,7 @@ func merge(r, over Rules) Rules {
 	set(&r.ReferenceIsolationZh, over.ReferenceIsolationZh)
 	set(&r.ReferenceIsolationEn, over.ReferenceIsolationEn)
 	set(&r.GraphicTextSuffix, over.GraphicTextSuffix)
+	set(&r.LogoDesignInstruction, over.LogoDesignInstruction)
 	set(&r.RedrawZh, over.RedrawZh)
 	set(&r.RedrawEn, over.RedrawEn)
 	set(&r.NegativeRegex, over.NegativeRegex)
@@ -429,6 +442,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		}
 		res.Language = lang
 		isEcom := l.Category == "ecommerce" || strings.HasPrefix(l.ID, "EC-")
+		isLogo := IsLogoLayout(l)
 		var parts []string
 		layoutPrompt := l.PromptZh
 		if lang != "zh" {
@@ -483,7 +497,12 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		} else if extraEn != "" {
 			parts = append(parts, extraEn+".")
 		}
-		if !isEcom {
+		if isLogo {
+			if strings.TrimSpace(r.LogoDesignInstruction) != "" {
+				parts = append(parts, r.LogoDesignInstruction)
+			}
+			res.GraphicText = false
+		} else if !isEcom {
 			parts = append(parts, r.GraphicTextSuffix)
 			res.GraphicText = true
 		}

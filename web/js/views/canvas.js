@@ -19,6 +19,7 @@ import {
   WHITESPACE_OPTIONS,
   defaultFreeStyleCode,
   field,
+  isLogoLayout,
   openResourceDialog,
   resourceId,
   resourceName,
@@ -674,7 +675,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const tone = Array.isArray(row.tones) ? (row.tones[0] || "") : (row.tones || "");
     const mood = Array.isArray(row.moods) ? row.moods.join("，") : (row.moods || "");
     const ws = row.whitespace || "";
-    const mode = row.mode || "graphic-text";
+    const mode = isLogoLayout(row.layout, catalog?.layouts) ? "pure-image" : (row.mode || "graphic-text");
     const extraParts = [];
     if (ws) extraParts.push(`留白程度：${({ normal: "正常", moderate: "适中", high: "大量" })[ws] || ws}`);
     if (mode === "poster") extraParts.push("海报设计，文字参与构图，突出主标题与视觉层级。");
@@ -1757,6 +1758,13 @@ export async function renderCanvas(host, ctx, params = {}) {
           onClick: () => {
             openResourceDialog("图型", catalog.layouts, code, (picked) => {
               values[idx] = picked;
+              if (isLogoLayout(picked, catalog?.layouts)) {
+                if (!node.fields) node.fields = {};
+                const modesArr = Array.isArray(node.fields.mode) ? node.fields.mode : [];
+                modesArr[idx] = "pure-image";
+                node.fields.mode = modesArr;
+                toast("已选中 Logo 设计图型，已强制切换为纯图模式");
+              }
               recordEdit(true);
             }, { empty: "自由构图", kind: "layout" });
           },
@@ -1781,11 +1789,23 @@ export async function renderCanvas(host, ctx, params = {}) {
         );
         card.append(pills, inp);
       } else if (fieldName === "mode") {
+        const nodeLayout = node.fields?.layout?.[idx] || node.fields?.layout?.[0] || "";
+        const logoActive = isLogoLayout(nodeLayout, catalog?.layouts);
+        const shownMode = logoActive ? "pure-image" : val;
         card.appendChild(el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
           ...[["graphic-text", "图文"], ["pure-image", "纯图"], ["poster", "海报"]].map(([mv, ml]) => el("button", {
             type: "button",
-            class: "btn btn-sm" + (val === mv ? " btn-primary" : ""),
-            onClick: () => { values[idx] = mv; recordEdit(true); },
+            class: "btn btn-sm" + (shownMode === mv ? " btn-primary" : ""),
+            onClick: () => {
+              if (logoActive && mv !== "pure-image") {
+                values[idx] = "pure-image";
+                toast("Logo 设计图型强制使用纯图模式");
+                recordEdit(true);
+                return;
+              }
+              values[idx] = mv;
+              recordEdit(true);
+            },
           }, ml))
         ));
       } else if (fieldName === "whitespace") {

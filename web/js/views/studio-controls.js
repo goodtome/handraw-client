@@ -31,7 +31,25 @@ const CATEGORY_LABELS = {
   social_card: "社交图文卡",
   editorial: "杂志社论",
   ecommerce: "电商海报",
+  logo: "Logo 设计",
 };
+
+export function isLogoLayout(layoutIdOrItem, layouts = null) {
+  if (!layoutIdOrItem) return false;
+  if (typeof layoutIdOrItem === "object") {
+    const id = String(layoutIdOrItem.id || layoutIdOrItem.layoutId || "").trim();
+    const cat = String(layoutIdOrItem.category || layoutIdOrItem.group || "").trim().toLowerCase();
+    return cat === "logo" || /^LG-/i.test(id);
+  }
+  const code = String(layoutIdOrItem || "").trim();
+  if (!code) return false;
+  if (/^LG-/i.test(code)) return true;
+  if (Array.isArray(layouts)) {
+    const found = layouts.find((x) => resourceId(x) === code);
+    if (found && String(found.category || found.group || "").trim().toLowerCase() === "logo") return true;
+  }
+  return false;
+}
 
 export function studioMount(host) {
   clear(host);
@@ -691,7 +709,19 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
   state.fusion = state.fusion ?? Boolean(state.style2);
   const change = () => onChange();
 
+  const isLogoSelected = () => isLogoLayout(state.layout, catalog.layouts || []);
+  if (isLogoSelected()) {
+    state.mode = "pure-image";
+  }
+
   const modes = choices("生成方式", [["graphic-text", "图文"], ["pure-image", "纯图"], ["poster", "海报"]], state.mode, (v) => {
+    if (isLogoSelected() && v !== "pure-image") {
+      state.mode = "pure-image";
+      modes.sync("pure-image");
+      toast("Logo 设计图型强制使用纯图模式");
+      change();
+      return;
+    }
     state.mode = v;
     if (!article && v) {
       state.ratio = v === "poster" ? "9:16" : "3:4";
@@ -710,7 +740,16 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
 
   const primary = resourcePicker("画风", catalog.styles || [], state.style, (v) => { state.style = v; change(); }, hasDefaultStyle ? "选择画风" : "AI 推荐", { allowClear: !hasDefaultStyle, createKind: "style" });
   const secondary = resourcePicker("场景画风", catalog.styles || [], state.style2, (v) => { state.style2 = v; change(); }, "选择场景画风", { allowClear: true, createKind: "style" });
-  const layoutPicker = resourcePicker("图型", catalog.layouts || [], state.layout, (v) => { state.layout = v; syncSpecialLayoutFields(); change(); }, "自由构图", { allowClear: true, createKind: "layout" });
+  const layoutPicker = resourcePicker("图型", catalog.layouts || [], state.layout, (v) => {
+    state.layout = v;
+    if (isLogoLayout(v, catalog.layouts || []) && state.mode !== "pure-image") {
+      state.mode = "pure-image";
+      modes.sync("pure-image");
+      toast("已选中 Logo 设计图型，已强制切换为纯图模式");
+    }
+    syncSpecialLayoutFields();
+    change();
+  }, "自由构图", { allowClear: true, createKind: "layout" });
   const color = resourcePicker("主题色", catalog.colors || [], state.color, (v) => { state.color = v; change(); }, "随画风", { allowClear: true });
   // Preload the shared website 推荐 ranking so opening the picker is already ordered (#168).
   loadResourceRanking("style");
@@ -888,6 +927,7 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
   }
 
   function sync() {
+    if (isLogoSelected()) state.mode = "pure-image";
     modes.sync(state.mode);
     fusion.sync(state.fusion ? "fusion" : "single");
     primary.sync(state.style, state.fusion ? "角色画风" : "画风");

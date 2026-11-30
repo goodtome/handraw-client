@@ -100,6 +100,9 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		preview["layoutName"] = firstStr(meta.Name, meta.Code)
 		localIn.Layout = ""
 	}
+	if s.isLogoLayout(r.Context(), firstStr(localIn.Layout, in.Layout)) {
+		localIn.Mode = "pure-image"
+	}
 	var res prompt.Result
 	if localIn.Style != "" || localIn.Layout != "" || localIn.Color != "" {
 		res, err = prompt.Build(p, s.Rules(), localIn)
@@ -959,6 +962,10 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 		in.Style = s.resolveOwnCode(r.Context(), "style", in.Style)
 		in.Style2 = s.resolveOwnCode(r.Context(), "style", in.Style2)
 		in.Layout = s.resolveOwnCode(r.Context(), "layout", in.Layout)
+		if s.isLogoLayout(r.Context(), in.Layout) {
+			in.Mode = "pure-image"
+			it.Mode = "pure-image"
+		}
 		// Enforce site-model-only generation for community/exclusive protected resources (#162).
 		localBuildIn := in
 		usesProtectedResource := false
@@ -2485,10 +2492,34 @@ func splitParamList(raw string) []string {
 	return out
 }
 
+func (s *Server) isLogoLayout(ctx context.Context, layoutID string) bool {
+	code := strings.ToUpper(strings.TrimSpace(layoutID))
+	if code == "" {
+		return false
+	}
+	if prompt.IsLogoLayoutID(code) {
+		return true
+	}
+	if p := s.Pack(); p != nil {
+		if l, ok := p.Layout(code); ok && prompt.IsLogoLayout(l) {
+			return true
+		}
+	}
+	if s.Site != nil {
+		if lay, ok := s.findCommunityLayout(ctx, code); ok && prompt.IsLogoLayout(lay) {
+			return true
+		}
+	}
+	return false
+}
+
 // appendChineseTypographyDirective locks on-image typography to Simplified Chinese
 // for Chinese graphic-text/poster requests so English style names do not nudge
 // image models into inventing English headings (#63).
 func appendChineseTypographyDirective(finalPrompt, mode, layout, theme, displayCopy string) string {
+	if prompt.IsLogoLayoutID(layout) {
+		return finalPrompt
+	}
 	m := strings.ToLower(strings.TrimSpace(mode))
 	isGraphicText := m == "graphic-text" || m == "poster" || (strings.TrimSpace(layout) != "" && m != "pure-image" && m != "pure")
 	if !isGraphicText || strings.TrimSpace(finalPrompt) == "" {

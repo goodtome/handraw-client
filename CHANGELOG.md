@@ -2,6 +2,14 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.23 (2026-11-29)
+
+### Fixes
+- **Windows 10 Title Bar Visibility, Work-Area Clamping & Frame Style Guard (#240)**:
+  - Computed initial `Width`/`Height` and `MinWidth`/`MinHeight` dynamically from the primary screen `WorkArea` (`computeMainWindowLayout`), preventing high-DPI (e.g. 1920×1080 @ 150% = 1280×720 DIP) and compact displays (e.g. 1366×768) from centering the 840px window with a negative Y coordinate that pushed the native title bar and minimize/maximize/close controls off the top of the screen.
+  - Added `clampMainToScreen()` on `ShowMain()` (and guarded `UnMinimise()` with `IsMinimised()`) to keep non-maximized windows cleanly inside the active monitor `WorkArea` with `Y >= workArea.Y`.
+  - Added `ensureMainWindowChrome()` on Windows to inspect `GWL_STYLE` and ensure `WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX` remain enabled without `WS_POPUP`.
+
 ## v0.6.22 (2026-11-29)
 
 ### Features & Fixes

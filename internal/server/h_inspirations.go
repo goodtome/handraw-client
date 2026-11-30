@@ -139,6 +139,16 @@ func inferInspirationCategory(data inspirationData) string {
 			}
 		}
 	}
+	promptHay := strings.ToLower(data.PromptZh + " " + data.Prompt)
+	if strings.TrimSpace(promptHay) != "" {
+		for _, rule := range inspirationCategoryRules {
+			for _, kw := range rule.Keywords {
+				if strings.Contains(promptHay, strings.ToLower(kw)) {
+					return rule.Name
+				}
+			}
+		}
+	}
 	return "其他灵感"
 }
 
@@ -1133,7 +1143,11 @@ func (s *Server) inspirationsCreate(w http.ResponseWriter, r *http.Request) (any
 	if body.AutoOrganize && strings.TrimSpace(firstStr(item.RawText, item.Prompt)) != "" {
 		if org, oErr := s.organizeInspirationItem(r.Context(), item); oErr == nil {
 			item = org
+		} else if strings.TrimSpace(item.Folder) == "" {
+			item = s.autoAssignInspirationFolder(r.Context(), item)
 		}
+	} else if strings.TrimSpace(item.Folder) == "" {
+		item = s.autoAssignInspirationFolder(r.Context(), item)
 	}
 	s.Emit("inspirations", map[string]any{"updated": true, "id": item.ID})
 	s.MaybeScheduleInspirationAutoShare(item, body.AutoShareSkip, body.AutoSharePrice)
@@ -1525,10 +1539,18 @@ func (s *Server) inspirationsClip(w http.ResponseWriter, r *http.Request) (any, 
 			if org, err := s.organizeInspirationItem(cctx, it); err == nil {
 				finalItem = org
 				s.Emit("inspirations", map[string]any{"updated": true, "organized": true, "id": org.ID})
+			} else if strings.TrimSpace(it.Folder) == "" {
+				if assigned := s.autoAssignInspirationFolder(cctx, it); assigned.Folder != it.Folder {
+					finalItem = assigned
+					s.Emit("inspirations", map[string]any{"updated": true, "id": assigned.ID})
+				}
 			}
 			s.MaybeScheduleInspirationAutoShare(finalItem, false, 0)
 		}(item)
 	} else {
+		if strings.TrimSpace(item.Folder) == "" {
+			item = s.autoAssignInspirationFolder(r.Context(), item)
+		}
 		s.MaybeScheduleInspirationAutoShare(item, false, 0)
 	}
 	resp := map[string]any{"ok": true, "item": item}
@@ -1642,7 +1664,9 @@ func (s *Server) organizeInspirationItem(ctx context.Context, item inspirationIt
 	existingFolders := s.loadSavedInspirationFolders()
 	folderHint := ""
 	if len(existingFolders) > 0 {
-		folderHint = "\n用户现有自定义分组列表（仅当高度匹配时从以下名称中精确选 1 个填入 folder 字段，不确定请留空 \"\"，严禁自造新分组名）：" + strings.Join(existingFolders, "、")
+		folderHint = "\n用户现有分组列表（请务必从中挑选最贴近的 1 个填入 folder 字段；仅当现有分组完全无法覆盖时，才可给出一个 2~5 字的简洁中文新分组名）：" + strings.Join(existingFolders, "、")
+	} else {
+		folderHint = "\n当前暂无预设分组，请根据内容主题为 folder 字段生成一个 2~5 字的简洁中文分组名（如：科普信息图、角色设定、海报排版、人物写真、插画绘本、场景氛围、创意脑洞、电商主图等）。"
 	}
 
 	// Pre-strip stranger @mention chatter from X rawText before sending to LLM (#229)
@@ -1674,11 +1698,11 @@ func (s *Server) organizeInspirationItem(ctx context.Context, item inspirationIt
     {"key": "subject", "label": "主体", "defaultValue": "原提示词中的主体"},
     {"key": "scene", "label": "场景/氛围", "defaultValue": "原场景"}
   ],
-  "folder": "",
+  "folder": "必须填写一个最匹配的分组名（优先从用户现有分组列表中选，不要留空或填「未分组」）",
   "tags": ["标签1", "标签2", "标签3"],
   "suggestedStyle": "仅当原提示词明确属于手绘/水彩/插画且高度匹配下方编号时才填写如 FA-002；若原提示词为 3D/写实摄影/电影/通用外部风格或无提示词，请务必留空字符串 \"\""
 }
-要求：slots 仅在有提示词时提炼 1~4 个最值得用户「做同款」时替换的关键变量；tags 提炼 2~4 个简洁可复用的中文多维标签（如画风/题材/用途，2~5 字，不带#），避免造生僻词；folder 仅在提供了用户现有分组列表且高度匹配时填写精确分组名，否则留空字符串 ""。` + folderHint + styleHint
+要求：slots 仅在有提示词时提炼 1~4 个最值得用户「做同款」时替换的关键变量；tags 提炼 2~4 个简洁可复用的中文多维标签（如画风/题材/用途，2~5 字，不带#），避免造生僻词；folder 必须根据内容主题归类（优先从现有分组列表挑选最匹配的一项，实在无法归入现有分组时给出 2~5 字简洁中文新分组名，不要留空）。` + folderHint + styleHint
 
 	userPrompt := fmt.Sprintf("来源：%s\n作者：%s\n原标题：%s\n原始内容：\n%s",
 		firstStr(item.Source, "web"),
@@ -1774,13 +1798,11 @@ func (s *Server) organizeInspirationItem(ctx context.Context, item inspirationIt
 	if len(parsed.Tags) > 0 {
 		d.Tags = normalizeInspirationTags(parsed.Tags)
 	}
-	if d.Folder == "" && strings.TrimSpace(parsed.Folder) != "" && len(existingFolders) > 0 {
-		want := strings.TrimSpace(parsed.Folder)
-		for _, f := range existingFolders {
-			if f == want {
-				d.Folder = f
-				break
-			}
+	if d.Folder == "" {
+		if f := s.resolveOrCreateInspirationFolder(parsed.Folder, existingFolders); f != "" {
+			d.Folder = f
+		} else if f := s.fallbackInspirationFolder(d, existingFolders); f != "" {
+			d.Folder = f
 		}
 	}
 	if strings.TrimSpace(parsed.SuggestedStyle) != "" {
@@ -1788,6 +1810,117 @@ func (s *Server) organizeInspirationItem(ctx context.Context, item inspirationIt
 	}
 	d.AIOrganized = true
 	return s.saveInspiration(item.ID, d)
+}
+
+func (s *Server) resolveOrCreateInspirationFolder(raw string, existingFolders []string) string {
+	clean, err := cleanInspirationFolderName(raw)
+	if err != nil || clean == "其他灵感" || len([]rune(clean)) > 16 {
+		return ""
+	}
+	for _, f := range existingFolders {
+		if f == clean || strings.EqualFold(f, clean) {
+			return f
+		}
+	}
+	_, _ = s.saveInspirationFolders(append(append([]string(nil), existingFolders...), clean))
+	return clean
+}
+
+func (s *Server) fallbackInspirationFolder(data inspirationData, existingFolders []string) string {
+	cat := inferInspirationCategory(data)
+	if cat == "" || cat == "其他灵感" {
+		return ""
+	}
+	for _, f := range existingFolders {
+		if f == cat {
+			return f
+		}
+	}
+	return ""
+}
+
+func (s *Server) autoAssignInspirationFolder(ctx context.Context, item inspirationItem) inspirationItem {
+	if strings.TrimSpace(item.Folder) != "" {
+		return item
+	}
+	summary := strings.TrimSpace(firstStr(item.Title, item.PromptZh, item.Prompt, item.RawText))
+	if summary == "" && len(item.Tags) == 0 {
+		return item
+	}
+	existingFolders := s.loadSavedInspirationFolders()
+	if f := s.fallbackInspirationFolder(item.inspirationData, existingFolders); f != "" {
+		d := item.inspirationData
+		d.Folder = f
+		if updated, err := s.saveInspiration(item.ID, d); err == nil {
+			return updated
+		}
+		return item
+	}
+	hasSite := s.Site != nil && s.Site.LoggedIn()
+	tp, modelID, hasProvider := findTextProviderFor("text")
+	if !hasSite && !hasProvider {
+		return item
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	folderListPrompt := "请给出一个 2~5 字的简洁中文分组名（如：科普信息图、角色设定、海报排版、人物写真、插画绘本、场景氛围、创意脑洞、电商主图）。"
+	if len(existingFolders) > 0 {
+		folderListPrompt = "现有分组列表：" + strings.Join(existingFolders, "、") + "。请务必从中挑选最贴近的 1 个；仅当现有分组完全无法覆盖时，才给出一个 2~5 字的简洁中文新分组名。"
+	}
+	sysPrompt := "你是灵感库自动分类助手。根据用户收藏的标题、标签和提示词，只输出合法 JSON：{\"folder\":\"分组名\"}，不要解释。不要输出「未分组」或「全部」。" + folderListPrompt
+	promptSnippet := firstStr(item.PromptZh, item.Prompt, item.RawText)
+	if r := []rune(promptSnippet); len(r) > 400 {
+		promptSnippet = string(r[:400])
+	}
+	userPrompt := fmt.Sprintf("标题：%s\n标签：%s\n提示词：%s",
+		firstStr(item.Title, "未命名"),
+		strings.Join(item.Tags, "、"),
+		promptSnippet,
+	)
+
+	var rawReply string
+	var callErr error
+	if hasSite {
+		res, err := s.Site.AIChat(cctx, site.AIChatRequest{
+			Capability:   "text",
+			FeatureScope: "client_inspiration_classify",
+			JSONMode:     true,
+			Messages: []providers.ChatMessage{
+				{Role: "system", Content: sysPrompt},
+				{Role: "user", Content: userPrompt},
+			},
+		})
+		rawReply, callErr = res.Content, err
+	} else {
+		rawReply, callErr = providers.Chat(cctx, tp, modelID, []providers.ChatMessage{
+			{Role: "system", Content: sysPrompt},
+			{Role: "user", Content: userPrompt},
+		}, true)
+	}
+	if callErr != nil {
+		return item
+	}
+	cleaned := strings.TrimSpace(rawReply)
+	if start := strings.Index(cleaned, "{"); start >= 0 {
+		if end := strings.LastIndex(cleaned, "}"); end > start {
+			cleaned = cleaned[start : end+1]
+		}
+	}
+	var parsed struct {
+		Folder string `json:"folder"`
+	}
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
+		return item
+	}
+	if f := s.resolveOrCreateInspirationFolder(parsed.Folder, existingFolders); f != "" {
+		d := item.inspirationData
+		d.Folder = f
+		if updated, err := s.saveInspiration(item.ID, d); err == nil {
+			return updated
+		}
+	}
+	return item
 }
 
 func (s *Server) inspirationsOrganize(w http.ResponseWriter, r *http.Request) (any, error) {

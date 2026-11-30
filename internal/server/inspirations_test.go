@@ -859,3 +859,82 @@ func TestInspirationsLocalLikeFavoriteAndSiteLikeProxy(t *testing.T) {
 		t.Fatalf("expected forwarded targetType=inspiration id=insp_remote_1, got %q %q", likedTargetType, likedTargetID)
 	}
 }
+
+func TestInspirationsAutoClassifyFolderOnCreateAndOrganize(t *testing.T) {
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/ai/chat":
+			var req struct {
+				FeatureScope string `json:"featureScope"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.FeatureScope == "client_inspiration_classify" {
+				_, _ = w.Write([]byte(`{"content":"{\"folder\":\"人物写真\"}"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"content":"{\"hasPrompt\":true,\"title\":\"极简护肤电商主图\",\"prompt\":\"minimalist skincare bottle product hero shot\",\"promptZh\":\"极简护肤品瓶身主图\",\"slots\":[],\"folder\":\"电商主图\",\"tags\":[\"电商\",\"主图\"]}"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockSite.Close()
+
+	srv, cancel := setupTestServer(t, mockSite.URL)
+	defer cancel()
+	h := srv.Handler()
+	_ = secrets.Set(secrets.SiteToken, "hwt_classify_test")
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+
+	// 1. autoOrganize=true: AI parses prompt and creates/assigns new folder "电商主图"
+	rr1 := doReq(t, h, srv.Token, http.MethodPost, "/api/inspirations", map[string]any{
+		"rawText":      "minimalist skincare bottle product hero shot",
+		"prompt":       "minimalist skincare bottle product hero shot",
+		"autoOrganize": true,
+	})
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("create with autoOrganize failed: %d %s", rr1.Code, rr1.Body.String())
+	}
+	var res1 struct {
+		Item inspirationItem `json:"item"`
+	}
+	_ = json.Unmarshal(rr1.Body.Bytes(), &res1)
+	if res1.Item.Folder != "电商主图" {
+		t.Fatalf("expected AI organize to assign new folder 电商主图, got %q", res1.Item.Folder)
+	}
+
+	// 2. autoOrganize=false & folder="" (1-click favorite): keyword fallback on prompt assigns "海报排版" without modal
+	rr2 := doReq(t, h, srv.Token, http.MethodPost, "/api/inspirations", map[string]any{
+		"title":        "城市音乐节视觉",
+		"prompt":       "editorial poster layout with bold typography",
+		"autoOrganize": false,
+	})
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("create favorite with keyword fallback failed: %d %s", rr2.Code, rr2.Body.String())
+	}
+	var res2 struct {
+		Item inspirationItem `json:"item"`
+	}
+	_ = json.Unmarshal(rr2.Body.Bytes(), &res2)
+	if res2.Item.Folder != "海报排版" {
+		t.Fatalf("expected keyword fallback to assign 海报排版, got %q", res2.Item.Folder)
+	}
+
+	// 3. autoOrganize=false & no keyword match: AI classify assigns "人物写真"
+	rr3 := doReq(t, h, srv.Token, http.MethodPost, "/api/inspirations", map[string]any{
+		"title":        "夏日胶片街拍",
+		"prompt":       "candid summer street snap on 35mm film",
+		"autoOrganize": false,
+	})
+	if rr3.Code != http.StatusOK {
+		t.Fatalf("create favorite with AI classify failed: %d %s", rr3.Code, rr3.Body.String())
+	}
+	var res3 struct {
+		Item inspirationItem `json:"item"`
+	}
+	_ = json.Unmarshal(rr3.Body.Bytes(), &res3)
+	if res3.Item.Folder != "人物写真" {
+		t.Fatalf("expected AI classify to assign 人物写真, got %q", res3.Item.Folder)
+	}
+}
+

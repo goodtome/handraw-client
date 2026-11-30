@@ -1,6 +1,5 @@
 import { api, clear, closeModal, copyText, el, localImg, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
-import { pickInspirationFolderModal } from "./inspiration-folder-picker.js";
 
 function absSiteUrl(pathOrUrl, siteBase) {
   if (!pathOrUrl) return "";
@@ -896,14 +895,8 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
         onClick: async () => {
           saveBtn.disabled = true;
           try {
-            const folder = await pickInspirationFolderModal({ title: "收进灵感库" });
-            if (!folder) {
-              saveBtn.disabled = false;
-              return;
-            }
-            await api("POST", "/api/inspirations", {
+            const res = await api("POST", "/api/inspirations", {
               title,
-              folder,
               imageUrl: imgUrl,
               prompt: promptTxt || title,
               source: "community",
@@ -915,7 +908,8 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
               syncCollection: true,
             });
             saveBtn.textContent = "★ 已收进灵感库";
-            toast(`已收藏进灵感库「${folder}」`);
+            const savedFolder = res?.item?.folder;
+            toast(savedFolder ? `已收藏进灵感库「${savedFolder}」` : "已收藏进本地灵感库");
           } catch (e) {
             saveBtn.disabled = false;
             toast(e?.message || "收藏失败");
@@ -1169,14 +1163,8 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
         onClick: async () => {
           saveBtn.disabled = true;
           try {
-            const folder = await pickInspirationFolderModal({ title: "收进灵感库" });
-            if (!folder) {
-              saveBtn.disabled = false;
-              return;
-            }
-            await api("POST", "/api/inspirations", {
+            const res = await api("POST", "/api/inspirations", {
               title,
-              folder,
               imageUrl: imgUrl,
               prompt: promptTxt || promptZh,
               promptZh,
@@ -1190,7 +1178,8 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
               suggestedStyle,
             });
             saveBtn.textContent = "★ 已收进灵感库";
-            toast(`已保存到灵感库「${folder}」`);
+            const savedFolder = res?.item?.folder;
+            toast(savedFolder ? `已保存到灵感库「${savedFolder}」` : "已保存到本地灵感库");
           } catch (e) {
             saveBtn.disabled = false;
             toast(e?.message || "保存失败");

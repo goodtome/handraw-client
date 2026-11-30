@@ -3,7 +3,6 @@ import { mountSlotPanels } from "../plugins-host.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openInspirationRemixModal, openWorkRemixModal } from "./work-remix-modal.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
-import { pickInspirationFolderModal } from "./inspiration-folder-picker.js";
 
 const discoveryLabels = { work: "作品", inspiration: "灵感", style: "画风", layout: "图型", topic: "论坛" };
 
@@ -85,14 +84,8 @@ function discoveryCard(item, siteBase, ctx) {
           const btn = e.currentTarget;
           btn.disabled = true;
           try {
-            const folder = await pickInspirationFolderModal({ title: "收藏到灵感库" });
-            if (!folder) {
-              btn.disabled = false;
-              return;
-            }
-            await api("POST", "/api/inspirations", {
+            const res = await api("POST", "/api/inspirations", {
               title: item.title || "社区作品",
-              folder,
               imageUrl: absImageUrl,
               prompt: summary || item.title || "",
               source: "community",
@@ -102,7 +95,8 @@ function discoveryCard(item, siteBase, ctx) {
               syncCollection: true,
             });
             btn.textContent = "★ 已收藏";
-            toast(`已收进灵感库「${folder}」`);
+            const savedFolder = res?.item?.folder;
+            toast(savedFolder ? `已收进灵感库「${savedFolder}」` : "已收进灵感库");
           } catch (err) {
             btn.disabled = false;
             toast(err?.message || "收藏失败");

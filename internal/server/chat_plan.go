@@ -433,7 +433,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
    - 只要用户表达了想输出多张图，或粘贴了一篇包含多个要点/段落/案例的笔记、文章、文案并要求分段出图、做配图、拆成多张图或做系列套图，必须设 intent="multi"、kind="multi"。
    - 输出几张（2~12 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
    - 若只是单幅主题或单幅场景描述且无需拆图，设 kind="single"，items 只包含 1 项。
-4. 若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；未指定时再从可选目录推荐最匹配的编号。无明确结构化版式需求时 items[].layout 优先留空 ""。
+4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；未指定时再从可选目录推荐最匹配的编号。无明确结构化版式需求时 items[].layout 优先留空 ""。
 5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s
 6. 只返回严格 JSON，不要包含 Markdown 代码块或多余解释，结构如下：
 {

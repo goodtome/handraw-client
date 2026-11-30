@@ -473,8 +473,8 @@ func TestStudioChatPlanVerbatimVsDesignRequest(t *testing.T) {
 	if !designRes.DesignRequest || designRes.Intent != "design" || designRes.Items[0].Subject != "秋日午后独立咖啡馆的温暖松弛感" {
 		t.Fatalf("expected DesignRequest=true with AI refined theme, got %+v", designRes)
 	}
-	if !strings.Contains(lastSystemPrompt, "不要在提示词里设计画面") || !strings.Contains(lastSystemPrompt, "生图模型的事情") {
-		t.Fatalf("expected system prompt to forbid visual scene design, got:\n%s", lastSystemPrompt)
+	if !strings.Contains(lastSystemPrompt, "不要在提示词里设计画面") || !strings.Contains(lastSystemPrompt, "生图模型的事情") || !strings.Contains(lastSystemPrompt, "绝对不要把画风考虑进去") {
+		t.Fatalf("expected system prompt to forbid visual scene design and style-biased themes, got:\n%s", lastSystemPrompt)
 	}
 
 	// 5. Offline expandTheme returns trimmed theme verbatim instead of injecting boilerplate scene layout (#234).

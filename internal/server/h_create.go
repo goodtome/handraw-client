@@ -176,7 +176,7 @@ func (s *Server) expandTheme(w http.ResponseWriter, r *http.Request) (any, error
 		return nil, err
 	}
 	expandWithHarness := func() (string, error) {
-		sys := "你是手绘风主题策划助手。把用户的简短输入细化为更清晰、具体的中文主题与核心要点（不超过 120 字）。只细化主题本身，严禁设计画面、构图、镜头视角、光影、人物动作、道具摆设或画风，把画面设计完全交给生图模型。"
+		sys := "你是手绘风主题策划助手。把用户的简短输入细化为更清晰、具体的中文主题与核心要点（不超过 120 字）。写主题时绝对不要把画风考虑进去，只细化主题本身，严禁迎合画风或设计画面、构图、镜头视角、光影、人物动作、道具摆设，把画面设计完全交给生图模型。"
 		res, err := s.callHarnessText(r.Context(), route, []providers.ChatMessage{
 			{Role: "system", Content: sys},
 			{Role: "user", Content: body.Theme},
@@ -190,7 +190,7 @@ func (s *Server) expandTheme(w http.ResponseWriter, r *http.Request) (any, error
 		return strings.TrimSpace(res.Text), nil
 	}
 	expandWithProvider := func(tp settings.Provider, model string) (string, error) {
-		sys := "你是手绘风主题策划助手。把用户的简短输入细化为更清晰、具体的中文主题与核心要点（不超过 120 字）。只细化主题本身，严禁设计画面、构图、镜头视角、光影、人物动作、道具摆设或画风，把画面设计完全交给生图模型。"
+		sys := "你是手绘风主题策划助手。把用户的简短输入细化为更清晰、具体的中文主题与核心要点（不超过 120 字）。写主题时绝对不要把画风考虑进去，只细化主题本身，严禁迎合画风或设计画面、构图、镜头视角、光影、人物动作、道具摆设，把画面设计完全交给生图模型。"
 		reply, err := providers.Chat(r.Context(), tp, model, []providers.ChatMessage{
 			{Role: "system", Content: sys},
 			{Role: "user", Content: body.Theme},
@@ -1958,7 +1958,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 }
 重要出图数量规则（必须严格遵守）：
 1. fields.prompt 是「图片清单数组」：数组里每 1 条元素都会生成 1 张独立图片（例如 3 条 = 输出 3 张图）。
-2. 严禁把同一张图的「画面主体 / 画风要求 / 构图留白 / 配色光影」拆分成多条 prompt！同一张图的全部描述必须保留在 1 条完整的 prompt 中。
+2. 严禁把同一张图的「画面主体 / 构图留白 / 配色光影」拆分成多条 prompt，且写 prompt（主题）时绝对不要把画风考虑进去（绝不为迎合画风而改变主题题材）！同一张图的全部主题描述必须保留在 1 条完整的 prompt 中。
 3. 单图优先：当用户说「做一张图 / 画1张 / 单张 / 一张海报」或只描述了一张完整画面、没有要求「多张 / 系列 / 套图 / 组图 / 多页图文 / 分段输出图片 / 多个版本 / 对比不同画风」时，fields.prompt 必须严格只有 1 条完整提示词，style1/layout/ratio/mode 也各只放 1 项，且 output.repeat = 1（总预计输出 = 1 张）。
 4. 多图/系列/分段拆图场景：当用户要求多张、套图、组图、多页图文（如小红书 4-6 页）、粘贴长笔记/多要点内容要求合理分段输出图片，或对比多种画风/比例时，由你根据原文逻辑与信息密度自主合理决定张数，并在 prompt（或对应参数维度）中放多项；且每条 prompt 都必须是独立完整的一张画面主题。
 5. 节点精简：仅当用户提到小红书、发笔记、配图和文案一起出、写标题/正文/标签时，才添加 copy 节点与 post 节点；普通单图/纯出图只需 parameters + output（需要垫图/参考图时再加 reference）。

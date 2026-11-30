@@ -39,6 +39,8 @@ type desktopHost struct {
 	quitting  atomic.Bool
 	ready     chan struct{}
 	readyOnce sync.Once
+	mainMinW  int
+	mainMinH  int
 }
 
 func (h *desktopHost) whenReady(fn func()) {
@@ -82,14 +84,58 @@ func (h *desktopHost) CopyText(text string) error {
 	return CopyTextOS(text)
 }
 
+func appRectToWindowRect(r application.Rect) windowRect {
+	return windowRect{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height}
+}
+
+func (h *desktopHost) clampMainToScreen() {
+	if h.main == nil || h.main.IsMaximised() || h.main.IsFullscreen() || h.main.IsMinimised() {
+		return
+	}
+	var scr *application.Screen
+	if s, err := h.main.GetScreen(); err == nil && s != nil {
+		scr = s
+	} else if h.app != nil && h.app.Screen != nil {
+		scr = h.app.Screen.GetPrimary()
+	}
+	if scr == nil || scr.WorkArea.Width <= 0 || scr.WorkArea.Height <= 0 {
+		return
+	}
+	work := appRectToWindowRect(scr.WorkArea)
+	ideal := computeMainWindowLayout(work)
+	if ideal.MinWidth != h.mainMinW || ideal.MinHeight != h.mainMinH {
+		h.mainMinW = ideal.MinWidth
+		h.mainMinH = ideal.MinHeight
+		h.main.SetMinSize(ideal.MinWidth, ideal.MinHeight)
+	}
+	cur := appRectToWindowRect(h.main.Bounds())
+	if cur.Width <= 0 || cur.Height <= 0 {
+		return
+	}
+	if clamped, changed := clampWindowRectToWorkArea(cur, work, ideal.MinWidth, ideal.MinHeight); changed {
+		h.main.SetBounds(application.Rect{
+			X:      clamped.X,
+			Y:      clamped.Y,
+			Width:  clamped.Width,
+			Height: clamped.Height,
+		})
+	}
+}
+
 func (h *desktopHost) ShowMain() {
 	h.whenReady(func() {
 		application.InvokeSync(func() {
 			if h.main == nil {
 				return
 			}
-			h.main.UnMinimise()
+			if h.main.IsMinimised() {
+				h.main.UnMinimise()
+			}
+			ensureMainWindowChrome(h.main)
+			h.clampMainToScreen()
 			h.main.Show()
+			ensureMainWindowChrome(h.main)
+			h.clampMainToScreen()
 			h.main.Focus()
 		})
 	})
@@ -213,17 +259,34 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		e.Cancel()
 	})
 
-	h.main = h.app.Window.NewWithOptions(application.WebviewWindowOptions{
+	var primaryWork windowRect
+	if prim := h.app.Screen.GetPrimary(); prim != nil {
+		primaryWork = appRectToWindowRect(prim.WorkArea)
+	}
+	mainLayout := computeMainWindowLayout(primaryWork)
+	h.mainMinW = mainLayout.MinWidth
+	h.mainMinH = mainLayout.MinHeight
+
+	mainOpts := application.WebviewWindowOptions{
 		Name:             "main",
 		Title:            "手绘风生图工作台",
 		URL:              addr + "/",
-		Width:            1280,
-		Height:           840,
-		MinWidth:         900,
-		MinHeight:        600,
+		Width:            mainLayout.Width,
+		Height:           mainLayout.Height,
+		MinWidth:         mainLayout.MinWidth,
+		MinHeight:        mainLayout.MinHeight,
 		Hidden:           true,
 		BackgroundColour: application.NewRGBA(246, 243, 236, 255),
-	})
+	}
+	if mainLayout.Centered {
+		mainOpts.InitialPosition = application.WindowCentered
+	} else {
+		mainOpts.InitialPosition = application.WindowXY
+		mainOpts.X = mainLayout.X
+		mainOpts.Y = mainLayout.Y
+	}
+	h.main = h.app.Window.NewWithOptions(mainOpts)
+	ensureMainWindowChrome(h.main)
 
 	h.main.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if h.quitting.Load() || !settings.Get().MinimizeToTray {

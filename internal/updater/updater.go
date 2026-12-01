@@ -538,18 +538,25 @@ func (u *Updater) Download(ctx context.Context) error {
 	tmpPath := staged + ".part"
 	_ = os.Remove(tmpPath)
 	lastPct := -1
+	var lastNotify time.Time
 	gotHash, err := u.downloadToFileAny(ctx, assetURLs(a), tmpPath, maxBinaryBytes, func(n int64) {
 		if a.Size > 0 {
 			pct := int(n * 100 / a.Size)
 			if pct > 100 {
 				pct = 100
 			}
-			// #249: the callback runs per chunk; notify only when the visible
-			// percentage changes, or the UI gets hundreds of events a second.
+			// #249, #255: the callback runs per chunk; notify only when the visible
+			// percentage changes AND throttle intermediate ticks to >=120ms so fast
+			// CDN downloads never flood the UI with rapid SSE bursts.
 			if pct == lastPct {
 				return
 			}
+			now := time.Now()
+			if pct > 0 && pct < 100 && !lastNotify.IsZero() && now.Sub(lastNotify) < 120*time.Millisecond {
+				return
+			}
 			lastPct = pct
+			lastNotify = now
 			u.set(func(s *Status) { s.Progress = pct })
 		}
 	})

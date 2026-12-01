@@ -483,14 +483,39 @@ async function start() {
 
   let topbarSeq = 0;
   let lastUpdateEventAt = 0;
+  let topbarInFlight = null;
+  let topbarQueued = false;
+
   async function refreshTopbar() {
+    if (topbarInFlight) {
+      topbarQueued = true;
+      return topbarInFlight;
+    }
+    const run = (async () => {
+      do {
+        topbarQueued = false;
+        await doRefreshTopbar();
+      } while (topbarQueued);
+    })();
+    topbarInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (topbarInFlight === run) topbarInFlight = null;
+    }
+  }
+
+  async function doRefreshTopbar() {
     const mySeq = ++topbarSeq;
     const startedAt = Date.now();
+    // #255: keep null on transient network/local errors instead of fabricating
+    // loggedIn:false, which previously hid #btn-economy and flipped #btn-account
+    // back to "登录" during updates or backend busy spikes.
     const [acc, bal, queue, upd] = await Promise.all([
-      api("GET", "/api/account").catch(() => ({ loggedIn: false })),
-      api("GET", "/api/account/balance").catch((e) => ({ loggedIn: false, error: e?.message || "" })),
-      api("GET", "/api/queue").catch(() => ({ active: 0 })),
-      api("GET", "/api/update").catch(() => ({})),
+      api("GET", "/api/account").catch(() => null),
+      api("GET", "/api/account/balance").catch(() => null),
+      api("GET", "/api/queue").catch(() => null),
+      api("GET", "/api/update").catch(() => null),
     ]);
     // #249: overlapping refreshes resolve out of order; only the newest may paint.
     if (mySeq !== topbarSeq) return;
@@ -500,66 +525,75 @@ async function start() {
     const ecoPop = document.getElementById("economy-popover");
     const qBtn = document.getElementById("btn-queue");
     const qCnt = document.getElementById("queue-count");
-    const siteBase = acc.siteBase || "https://handraw-style.com";
+    const siteBase = acc?.siteBase || "https://handraw-style.com";
 
-    if (ecoBtn && ecoPop) {
-      if (!acc.loggedIn) {
-        ecoBtn.classList.add("hidden");
-        if (typeof ecoPop.hidePopover === "function") {
-          try { ecoPop.hidePopover(); } catch {}
+    if (acc !== null) {
+      if (ecoBtn && ecoPop) {
+        if (!acc.loggedIn) {
+          ecoBtn.classList.add("hidden");
+          ecoBtn.dataset.sig = "";
+          if (typeof ecoPop.hidePopover === "function") {
+            try { ecoPop.hidePopover(); } catch {}
+          }
+          clear(ecoPop);
+        } else if (bal !== null) {
+          const eco = parseEconomy({ ...bal, loggedIn: true });
+          const pillText = formatEconomyPillText(eco);
+          const ecoSig = JSON.stringify([pillText, Boolean(eco.hasData), Boolean(eco.offline), eco.cashCents, eco.points, eco.freeRemaining, eco.checkin?.checkedInToday, eco.checkin?.monthCount, siteBase]);
+          ecoBtn.classList.remove("hidden");
+          ecoBtn.classList.toggle("is-muted", !eco.hasData);
+          if (ecoBtn.textContent !== pillText) ecoBtn.textContent = pillText;
+          if (ecoBtn.dataset.sig !== ecoSig) {
+            ecoBtn.dataset.sig = ecoSig;
+            renderEconomyPopover(ecoPop, eco, siteBase);
+          }
         }
-        clear(ecoPop);
-      } else {
-        const eco = parseEconomy({ ...bal, loggedIn: true });
-        ecoBtn.classList.remove("hidden");
-        ecoBtn.classList.toggle("is-muted", !eco.hasData);
-        ecoBtn.textContent = formatEconomyPillText(eco);
-        renderEconomyPopover(ecoPop, eco, siteBase);
+      }
+
+      const name = acc.user?.displayName || acc.user?.username || acc.user?.name || "用户";
+      const accSig = JSON.stringify([Boolean(acc.loggedIn), name, acc.user?.avatarUrl || "", acc.siteBase || ""]);
+      // #249: rebuilding the avatar <img> on every refresh makes it flicker.
+      if (accBtn && accBtn.dataset.sig !== accSig) {
+        accBtn.dataset.sig = accSig;
+        const label = acc.loggedIn ? `${name} · 账号设置` : "登录";
+        accBtn.classList.toggle("account-avatar", Boolean(acc.loggedIn));
+        accBtn.setAttribute("aria-label", label);
+        accBtn.title = label;
+        clear(accBtn);
+        if (acc.loggedIn) {
+          const fallback = el("span", { "aria-hidden": "true" }, Array.from(name.trim())[0]?.toUpperCase() || "用");
+          accBtn.appendChild(fallback);
+          if (acc.user?.avatarUrl) {
+            try {
+              const src = new URL(acc.user.avatarUrl, acc.siteBase);
+              if (src.protocol === "https:" || src.protocol === "http:") {
+                const img = el("img", {
+                  src: src.href, alt: "", class: "account-avatar-img",
+                  referrerpolicy: "no-referrer",
+                  onLoad: () => fallback.classList.add("hidden"),
+                  onError: () => { img.remove(); fallback.classList.remove("hidden"); },
+                });
+                accBtn.appendChild(img);
+              }
+            } catch {}
+          }
+        } else {
+          accBtn.textContent = "登录";
+        }
       }
     }
-
-    const name = acc.user?.displayName || acc.user?.username || acc.user?.name || "用户";
-    const accSig = JSON.stringify([Boolean(acc.loggedIn), name, acc.user?.avatarUrl || "", acc.siteBase || ""]);
-    // #249: rebuilding the avatar <img> on every refresh makes it flicker.
-    if (accBtn && accBtn.dataset.sig !== accSig) {
-      accBtn.dataset.sig = accSig;
-      const label = acc.loggedIn ? `${name} · 账号设置` : "登录";
-      accBtn.classList.toggle("account-avatar", Boolean(acc.loggedIn));
-      accBtn.setAttribute("aria-label", label);
-      accBtn.title = label;
-      clear(accBtn);
-      if (acc.loggedIn) {
-        const fallback = el("span", { "aria-hidden": "true" }, Array.from(name.trim())[0]?.toUpperCase() || "用");
-        accBtn.appendChild(fallback);
-        if (acc.user?.avatarUrl) {
-          try {
-            const src = new URL(acc.user.avatarUrl, acc.siteBase);
-            if (src.protocol === "https:" || src.protocol === "http:") {
-              const img = el("img", {
-                src: src.href, alt: "", class: "account-avatar-img",
-                referrerpolicy: "no-referrer",
-                onLoad: () => fallback.classList.add("hidden"),
-                onError: () => { img.remove(); fallback.classList.remove("hidden"); },
-              });
-              accBtn.appendChild(img);
-            }
-          } catch {}
-        }
-      } else {
-        accBtn.textContent = "登录";
-      }
-    }
-    if (qBtn && qCnt) {
+    if (qBtn && qCnt && queue !== null) {
       const rawCount = Number.isFinite(Number(queue?.count))
         ? Number(queue.count)
         : (Array.isArray(queue?.active) ? queue.active.length : (Number.isFinite(Number(queue?.active)) ? Number(queue.active) : 0));
       const cnt = Math.max(0, Math.trunc(rawCount));
-      qCnt.textContent = cnt > 0 ? `绘图中 ${cnt}` : "0";
+      const nextText = cnt > 0 ? `绘图中 ${cnt}` : "0";
+      if (qCnt.textContent !== nextText) qCnt.textContent = nextText;
       qBtn.title = cnt > 0 ? `后台有 ${cnt} 张图正在绘制，点击查看队列` : "后台任务队列";
       qBtn.classList.toggle("hidden", cnt <= 0);
     }
     // An update event newer than this refresh already painted fresher progress.
-    if (startedAt >= lastUpdateEventAt) renderTopbarUpdate(upd);
+    if (upd !== null && startedAt >= lastUpdateEventAt) renderTopbarUpdate(upd);
   }
 
   // Paints only the topbar update button. Update events carry the full status,
@@ -652,25 +686,39 @@ async function start() {
   function setTopbarUpdateBtn(state, label, pct = 0, titleText = "") {
     const updBtn = document.getElementById("btn-update");
     if (!updBtn) return;
+    const clampedPct = Math.max(0, Math.min(100, Number(pct || 0)));
+    const nextSig = `${state}|${label}|${clampedPct}|${titleText}`;
+    if (updBtn.dataset.renderSig === nextSig) return;
+    updBtn.dataset.renderSig = nextSig;
+
     updBtn.classList.add("btn-update-inline");
+    const prevState = updBtn.dataset.state;
     updBtn.dataset.state = state;
-    updBtn.style.setProperty("--upd-pct", `${Math.max(0, Math.min(100, Number(pct || 0)))}%`);
+    updBtn.style.setProperty("--upd-pct", `${clampedPct}%`);
     updBtn.disabled = state === "busy";
     updBtn.setAttribute("aria-busy", String(state === "busy"));
     if (titleText) updBtn.title = titleText;
+
+    // #255: update label in-place when staying in the same state so the spinner
+    // and button subtree are not destroyed & recreated on every progress tick.
+    const existingLabel = prevState === state ? updBtn.querySelector(".upd-label") : null;
+    if (existingLabel) {
+      if (existingLabel.textContent !== label) existingLabel.textContent = label;
+      return;
+    }
     clear(updBtn);
     if (state === "busy") {
       updBtn.append(
         el("span", { class: "upd-spinner", "aria-hidden": "true" }),
-        el("span", null, label)
+        el("span", { class: "upd-label" }, label)
       );
     } else if (state === "done") {
       updBtn.append(
         el("span", { class: "upd-check", "aria-hidden": "true" }, "✓"),
-        el("span", null, label)
+        el("span", { class: "upd-label" }, label)
       );
     } else {
-      updBtn.append(el("span", null, label));
+      updBtn.append(el("span", { class: "upd-label" }, label));
     }
   }
 

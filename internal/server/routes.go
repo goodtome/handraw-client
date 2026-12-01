@@ -315,6 +315,10 @@ func (s *Server) ui(w http.ResponseWriter, r *http.Request) {
 		// Opaque-origin sandbox iframe loads this ES module via CORS.
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Cache-Control", "no-store")
+	} else if strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".css") || strings.HasSuffix(p, ".html") {
+		// Embedded UI assets have zero ModTime in embed.FS; prevent WebView2
+		// persistent disk cache from serving stale JS/CSS across upgrades (#255).
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	http.ServeFileFS(w, r, s.Web, p)
 }

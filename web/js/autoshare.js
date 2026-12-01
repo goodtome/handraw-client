@@ -233,17 +233,10 @@ export function renderAutoShareTopbar(btnEl, popEl, snap) {
   const enabledCats = [cfg.works.enabled, cfg.inspirations.enabled, cfg.styles.enabled, cfg.layouts.enabled].filter(Boolean).length;
   const isAnyAutoOn = enabledCats > 0;
 
-  btnEl.classList.remove("hidden");
-  btnEl.classList.toggle("is-active", activeCount > 0);
-  btnEl.classList.toggle("is-on", isAnyAutoOn && activeCount === 0 && failedItems.length === 0);
-  btnEl.classList.toggle("has-error", activeCount === 0 && failedItems.length > 0);
-  btnEl.classList.toggle("is-idle", !isAnyAutoOn && activeCount === 0 && failedItems.length === 0);
-
-  clear(btnEl);
-  const ico = createPublishIcon("as-top-ico");
   let label = "自动发布";
-  let badgeNode = null;
-  let dotNode = null;
+  let badgeText = "";
+  let badgeClass = "as-top-state";
+  let dotClass = "";
 
   if (activeCount > 0) {
     const firstPending = pendingItems.find((x) => x.status === "pending" && x.scheduledAt);
@@ -253,22 +246,40 @@ export function renderAutoShareTopbar(btnEl, popEl, snap) {
     } else {
       label = `发布中 ${activeCount}`;
     }
-    dotNode = el("span", { class: "as-top-dot is-pending", "aria-hidden": "true" });
+    dotClass = "as-top-dot is-pending";
   } else if (failedItems.length > 0) {
     label = `发布异常 ${failedItems.length}`;
-    dotNode = el("span", { class: "as-top-dot is-failed", "aria-hidden": "true" });
+    dotClass = "as-top-dot is-failed";
   } else if (isAnyAutoOn) {
     label = "自动发布";
-    badgeNode = el("span", { class: "as-top-state is-on" }, `${enabledCats}类开`);
+    badgeText = `${enabledCats}类开`;
+    badgeClass = "as-top-state is-on";
   } else {
     label = "自动发布";
-    badgeNode = el("span", { class: "as-top-state" }, "关");
+    badgeText = "关";
   }
 
-  appendNodes(btnEl, ico, el("span", { class: "as-top-label" }, label), badgeNode, dotNode);
-  btnEl.title = isAnyAutoOn
+  const nextTitle = isAnyAutoOn
     ? `已开启 ${enabledCats} 个栏目的自动发布（点击查看实时队列与历史记录）`
     : "自动发布当前未开启（点击查看队列，可在各栏目页头按需开启并选价）";
+  const btnSig = `${activeCount > 0}|${isAnyAutoOn}|${failedItems.length}|${label}|${badgeText}|${dotClass}`;
+
+  btnEl.classList.remove("hidden");
+  btnEl.classList.toggle("is-active", activeCount > 0);
+  btnEl.classList.toggle("is-on", isAnyAutoOn && activeCount === 0 && failedItems.length === 0);
+  btnEl.classList.toggle("has-error", activeCount === 0 && failedItems.length > 0);
+  btnEl.classList.toggle("is-idle", !isAnyAutoOn && activeCount === 0 && failedItems.length === 0);
+  if (btnEl.title !== nextTitle) btnEl.title = nextTitle;
+
+  // #255: skip rebuilding the topbar button SVG/spans when its visual state is unchanged.
+  if (btnEl.dataset.renderSig !== btnSig) {
+    btnEl.dataset.renderSig = btnSig;
+    clear(btnEl);
+    const ico = createPublishIcon("as-top-ico");
+    const badgeNode = badgeText ? el("span", { class: badgeClass }, badgeText) : null;
+    const dotNode = dotClass ? el("span", { class: dotClass, "aria-hidden": "true" }) : null;
+    appendNodes(btnEl, ico, el("span", { class: "as-top-label" }, label), badgeNode, dotNode);
+  }
 
   renderAutoSharePopoverBody(popEl, snap);
 }

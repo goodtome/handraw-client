@@ -1431,19 +1431,29 @@ export async function renderSettings(root, ctx, params = {}) {
 
   function setInlineActionBtn(btn, state, label, pct = 0, titleText = "") {
     if (!btn) return;
+    const clampedPct = Math.max(0, Math.min(100, Number(pct || 0)));
+    const nextSig = `${state}|${label}|${clampedPct}|${titleText}`;
+    if (btn.dataset.renderSig === nextSig) return;
+    btn.dataset.renderSig = nextSig;
     btn.classList.add("btn-update-inline");
+    const prevState = btn.dataset.state;
     btn.dataset.state = state;
-    btn.style.setProperty("--upd-pct", `${Math.max(0, Math.min(100, Number(pct || 0)))}%`);
+    btn.style.setProperty("--upd-pct", `${clampedPct}%`);
     btn.disabled = state === "busy";
     btn.setAttribute("aria-busy", String(state === "busy"));
     if (titleText) btn.title = titleText;
+    const existingLabel = prevState === state ? btn.querySelector(".upd-label") : null;
+    if (existingLabel) {
+      if (existingLabel.textContent !== label) existingLabel.textContent = label;
+      return;
+    }
     clear(btn);
     if (state === "busy") {
-      btn.append(el("span", { class: "upd-spinner", "aria-hidden": "true" }), el("span", null, label));
+      btn.append(el("span", { class: "upd-spinner", "aria-hidden": "true" }), el("span", { class: "upd-label" }, label));
     } else if (state === "done") {
-      btn.append(el("span", { class: "upd-check", "aria-hidden": "true" }, "✓"), el("span", null, label));
+      btn.append(el("span", { class: "upd-check", "aria-hidden": "true" }, "✓"), el("span", { class: "upd-label" }, label));
     } else {
-      btn.append(el("span", null, label));
+      btn.append(el("span", { class: "upd-label" }, label));
     }
   }
 

@@ -2,6 +2,17 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.29 (2026-12-01)
+
+### Features
+- **Canvas AI Assistant art-style recommendations (#258)**: passes the merged available style/layout catalog to `POST /api/canvas/assistant`, returns 3 curated usable `recommendedStyles` with concise Chinese reasons (avoiding unrequested locked styles and repairing invalid codes across all routes + offline local fallback), pre-fills the top match into `fields.style1`, and renders a 1-click **✨ AI 推荐画风** strip inside `parameters` / `style1` nodes (both free-wire and guided views) and in the AI Assistant drawer with `+ 对比` multi-style comparison support.
+
+### Performance
+- **Zero-blank tab switching & stronger local/remote image caching (#257)**:
+  - Replaced eager `clear(main)` on tab switch with double-buffered staging panes (`.view-pane.is-staging`) and a delayed 2px top progress bar (`>120ms`), plus a 45s client-side read-only GET cache with in-flight deduplication and automatic mutation/SSE invalidation.
+  - Omitted per-launch random `&t=<token>` on same-origin cookie-authenticated media URLs so WebView2 keeps its HTTP disk cache warm across restarts.
+  - Extended remote static image disk cache TTL to 30 days (avatars 24h) with stale-while-revalidate (`X-Handraw-Cache: stale`) and `Cache-Control: private, max-age=604800, immutable`; added fast direct-serve for small local previews, switched downscaling from `CatmullRom` to `BiLinear`, reduced Works grid thumbnails to `w=480`, and added stale-while-revalidate for persisted community catalog KV snapshots.
+
 ## v0.6.28 (2026-12-01)
 
 ### Fixes

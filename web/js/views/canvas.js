@@ -1032,6 +1032,15 @@ export async function renderCanvas(host, ctx, params = {}) {
     onClick: () => addNodeOfType("reference"),
   }, "＋ 参考图");
   const addNodeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: openAddNodeDialog }, "＋ 添加节点");
+  const batchDrawerBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    hidden: true,
+    onClick: () => {
+      state.activePanel = state.activePanel === "batch" ? "" : "batch";
+      renderDrawer();
+    },
+  }, "📊 批跑进度");
   const historyBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
@@ -1103,6 +1112,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       viewSwitchBtn,
       quickAddRefBtn,
       addNodeBtn,
+      batchDrawerBtn,
       historyBtn,
       previewBtn,
       runAllBtn
@@ -1271,12 +1281,21 @@ export async function renderCanvas(host, ctx, params = {}) {
     zoomResetBtn.textContent = `${Math.round(state.scale * 100)}%`;
   }
 
+  function defaultNodeWidth(type) {
+    if (type === "parameters") return 390;
+    if (type === "batch_runner") return 368;
+    if (type === "topics" || type === "copy") return 360;
+    if (type === "reference") return 340;
+    if (type === "persona") return 320;
+    return 300;
+  }
+
   function fitView() {
     if (!state.graph.nodes.length) return;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     state.graph.nodes.forEach((n) => {
       const card = nodesLayer.querySelector(`[data-card="${n.id}"]`);
-      const w = card?.offsetWidth || (n.type === "parameters" ? 390 : n.type === "copy" ? 360 : n.type === "reference" ? 340 : 300);
+      const w = card?.offsetWidth || defaultNodeWidth(n.type);
       const h = card?.offsetHeight || 260;
       const x = n.x || 0;
       const y = n.y || 0;
@@ -1315,7 +1334,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     nodes.forEach((n) => getDepth(n.id));
     const maxDepth = Math.max(1, ...Array.from(depth.values()));
     nodes.forEach((n) => {
-      if (n.type === "output" || n.type === "copy") depth.set(n.id, Math.max(depth.get(n.id) || 1, maxDepth));
+      if (n.type === "output" || n.type === "copy" || n.type === "batch_runner") depth.set(n.id, Math.max(depth.get(n.id) || 1, maxDepth));
     });
     const outDepth = Math.max(1, ...nodes.filter((n) => n.type === "output" || n.type === "copy").map((n) => depth.get(n.id) || 1));
     nodes.forEach((n) => {
@@ -1336,7 +1355,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       let curY = 56;
       colNodes.forEach((n) => {
         const card = nodesLayer.querySelector(`[data-card="${n.id}"]`);
-        const w = card?.offsetWidth || (n.type === "parameters" ? 390 : n.type === "copy" ? 360 : n.type === "reference" ? 340 : 310);
+        const w = card?.offsetWidth || defaultNodeWidth(n.type);
         const h = card?.offsetHeight || 260;
         n.x = curX;
         n.y = curY;
@@ -1556,7 +1575,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     const n = state.graph.nodes.find((x) => x.id === nodeId);
     if (!n) return { x: 0, y: 0 };
-    const w = n.type === "parameters" ? 390 : n.type === "copy" ? 360 : n.type === "reference" ? 340 : 300;
+    const w = defaultNodeWidth(n.type);
     return { x: (n.x || 0) + (direction === "out" ? w : 0), y: (n.y || 0) + 60 };
   }
 
@@ -3144,12 +3163,14 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (!state.activePanel) {
       drawerEl.hidden = true;
       assistantBtn.classList.remove("btn-primary");
+      batchDrawerBtn.classList.remove("btn-primary");
       historyBtn.classList.remove("btn-primary");
       previewBtn.classList.remove("btn-primary");
       return;
     }
     drawerEl.hidden = false;
     assistantBtn.classList.toggle("btn-primary", state.activePanel === "assistant");
+    batchDrawerBtn.classList.toggle("btn-primary", state.activePanel === "batch");
     historyBtn.classList.toggle("btn-primary", state.activePanel === "history");
     previewBtn.classList.toggle("btn-primary", state.activePanel === "preview");
     clear(drawerBody);
@@ -3474,6 +3495,12 @@ export async function renderCanvas(host, ctx, params = {}) {
     autoLayoutBtn.classList.toggle("hidden", guided);
     viewSwitchBtn.textContent = guided ? "自由连线画布" : "引导视图";
     viewSwitchBtn.disabled = !guided && !canGuide();
+    const hasBatchRunner = state.graph.nodes.some((n) => n.type === "batch_runner");
+    const isBatchOnly = hasBatchRunner && !state.graph.nodes.some((n) => n.type === "output");
+    batchDrawerBtn.hidden = !hasBatchRunner && !state.activeBatchId;
+    previewBtn.hidden = isBatchOnly;
+    viewSwitchBtn.hidden = isBatchOnly;
+    runAllBtn.textContent = isBatchOnly ? "▶ 启动批跑" : "▶ 运行生成";
 
     if (guided) {
       renderGuidedView();
@@ -3595,7 +3622,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (pSrc && !canConnect(pSrc.id, id)) state.graph.edges.push({ id: uid("edge"), from: pSrc.id, to: id });
     }
     if (type === "batch_runner" && !customPos) {
-      for (const srcType of ["persona", "topics", "parameters", "reference"]) {
+      for (const srcType of ["persona", "topics", "reference"]) {
         const src = existing.find((n) => n.type === srcType);
         if (src && !canConnect(src.id, id)) state.graph.edges.push({ id: uid("edge"), from: src.id, to: id });
       }
@@ -3959,10 +3986,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
       const hasRef = (data.nodes || []).some((n) => n.type === "reference");
       const hasCopy = (data.nodes || []).some((n) => n.type === "copy");
+      const hasBatch = (data.nodes || []).some((n) => n.type === "batch_runner");
       body.appendChild(el("div", { class: "card row", style: { justifyContent: "space-between", padding: "10px 12px", gap: "10px" } },
         el("div", { class: "col", style: { gap: "3px", minWidth: "0" } },
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
             el("strong", null, tpl.name),
+            hasBatch ? el("span", { class: "badge badge-accent" }, "📕 批量小红书") : null,
             hasCopy ? el("span", { class: "badge badge-ok" }, "配图 + 文案") : null,
             hasRef ? el("span", { class: "badge badge-accent" }, "含参考图") : null
           ),

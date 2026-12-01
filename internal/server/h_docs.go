@@ -23,10 +23,10 @@ func builtinTemplates() []workflowTemplate {
 		{
 			ID:   "tpl_xhs_batch_factory",
 			Name: "小红书批量内容工厂（身份 → 选题 → 轮询图文）",
-			Desc: "设定博主身份 → AI 批量出选题并支持 .txt 导入导出 → 按单风格/风格池/AI 推荐逐篇自动出图+配文+生成独立笔记草稿，支持首篇试跑与断点续跑",
+			Desc: "3 节点极简流水线：设定博主身份 → AI 批量出选题并支持 .txt 导入导出 → 统一画风/风格池/AI 决定逐篇出图+配文+组装独立笔记，支持首篇试跑与断点续跑",
 			Nodes: []any{
 				map[string]any{
-					"id": "persona1", "type": "persona", "title": "博主身份", "x": 36, "y": 36,
+					"id": "persona1", "type": "persona", "title": "1. 博主身份", "x": 40, "y": 56,
 					"presetId": "preset_fashion",
 					"name":     "穿搭博主 · 显瘦通勤与胶囊衣橱",
 					"niche":    "穿搭博主（普通身材修饰、一衣多穿、季节通勤胶囊衣橱）",
@@ -36,7 +36,7 @@ func builtinTemplates() []workflowTemplate {
 					"taboos":   "不制造身材焦虑，不空喊大牌，强调版型/颜色/比例等可复刻细节",
 				},
 				map[string]any{
-					"id": "topics1", "type": "topics", "title": "批量选题清单", "x": 390, "y": 36,
+					"id": "topics1", "type": "topics", "title": "2. 批量选题清单", "x": 400, "y": 56,
 					"defaultImageCount": 6,
 					"generateCount":     6,
 					"direction":         "",
@@ -47,19 +47,12 @@ func builtinTemplates() []workflowTemplate {
 					},
 				},
 				map[string]any{
-					"id": "params1", "type": "parameters", "mode": "cartesian", "x": 36, "y": 390,
-					"fieldOrder": []string{"style1", "layout", "ratio", "mode"},
-					"fields": map[string]any{
-						"style1": []string{"FA-001"},
-						"layout": []string{"SC-008"},
-						"ratio":  []string{"3:4"},
-						"mode":   []string{"graphic-text"},
-					},
-				},
-				map[string]any{
-					"id": "batch1", "type": "batch_runner", "title": "轮询出图 + 文案工厂", "x": 790, "y": 140,
+					"id": "batch1", "type": "batch_runner", "title": "3. 轮询出图 + 文案工厂", "x": 800, "y": 56,
 					"gateMode":      "canary",
 					"styleStrategy": "single",
+					"style1":        "FA-001",
+					"layout":        "SC-008",
+					"ratio":         "3:4",
 					"stylePool":     []string{"FA-001", "FA-002", "FA-013"},
 					"onError":       "pause",
 					"resolution":    "1k",
@@ -71,7 +64,6 @@ func builtinTemplates() []workflowTemplate {
 				map[string]any{"id": "e_b1", "from": "persona1", "to": "topics1"},
 				map[string]any{"id": "e_b2", "from": "persona1", "to": "batch1"},
 				map[string]any{"id": "e_b3", "from": "topics1", "to": "batch1"},
-				map[string]any{"id": "e_b4", "from": "params1", "to": "batch1"},
 			},
 		},
 		{

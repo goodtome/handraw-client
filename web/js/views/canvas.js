@@ -1062,6 +1062,31 @@ export async function renderCanvas(host, ctx, params = {}) {
     onClick: () => runAllOutputs(),
   }, "▶ 运行生成");
 
+  function applyXhsBatchFactoryTemplate() {
+    const tpl = builtins.find((t) => t.id === "tpl_xhs_batch_factory") || builtins[0];
+    if (!tpl) {
+      toast("未找到小红书批量工厂模板，请通过「＋ 添加节点」添加博主身份与选题节点");
+      return;
+    }
+    const data = typeof tpl.data === "string" ? JSON.parse(tpl.data) : (tpl.data || tpl);
+    state.name = tpl.name;
+    state.nameManual = false;
+    state.autoTitlePromptSig = "";
+    state.graph = normalizeGraphData(data, catalog, recipes);
+    state.view = "free";
+    if (state.activePanel === "assistant") state.activePanel = "";
+    recordEdit(true);
+    setTimeout(fitView, 20);
+    toast("已载入「小红书批量内容工厂」：先在左侧填写/选择博主身份，再点击 AI 批量出题");
+  }
+
+  const xhsBatchQuickBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "一键载入「博主身份 → AI 批量选题(.txt) → 轮询出图+文」小红书批量工厂",
+    onClick: applyXhsBatchFactoryTemplate,
+  }, "📕 批量小红书");
+
   const headerBar = el("header", { class: "pc-header" },
     el("div", { class: "pc-document-actions", role: "toolbar", "aria-label": "画布文档" },
       titleIn,
@@ -1069,6 +1094,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       el("button", { type: "button", class: "btn btn-sm", onClick: openSaveDialog }, "💾 保存"),
       recentWrap,
       el("button", { type: "button", class: "btn btn-sm", onClick: openTemplatesModal }, "📐 模板库"),
+      xhsBatchQuickBtn,
       assistantBtn,
       el("button", { type: "button", class: "btn btn-sm", onClick: syncCanvas }, "☁ 同步")
     ),
@@ -3153,6 +3179,15 @@ export async function renderCanvas(host, ctx, params = {}) {
       textPicker.el.style.maxWidth = "220px";
 
       const chipsBox = el("div", { class: "pc-ai-chips" },
+        el("button", {
+          type: "button",
+          class: "pc-ai-chip",
+          style: { borderColor: "var(--accent)", background: "var(--accent-soft)" },
+          onClick: applyXhsBatchFactoryTemplate,
+        },
+          el("strong", null, "📕 小红书批量内容工厂（一键进入）"),
+          el("span", null, "设定博主身份 → AI 批量出选题（支持 .txt 导入保存）→ 风格单选/风格池/AI 决定 → 轮询出图+文 & 断点续跑")
+        ),
         ...AI_STARTER_CHIPS.map((ch) => el("button", {
           type: "button",
           class: "pc-ai-chip",

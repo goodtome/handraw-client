@@ -1,0 +1,514 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/yang0/handraw-client/internal/resources"
+	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/settings"
+)
+
+func TestParseFormatAndMergeTopicsText(t *testing.T) {
+	raw := "\uFEFF# 手绘风 · 选题清单\n" +
+		"# persona: 穿搭博主\n" +
+		"# default_count: 5\n" +
+		"# style_strategy: pool_ai\n\n" +
+		"梨形身材秋冬大衣避坑指南 | 6\n" +
+		"小个子通勤羽绒服叠穿公式 | 4 | FA-002\n" +
+		"平价毛衣实测对比\t7\tFA-013\n" +
+		"早八5分钟极简胶囊衣橱 (8图)\n" +
+		"北方暖气房室内外温差穿搭\n" +
+		"超长张数限制测试 | 99\n"
+
+	items, meta := ParseTopicsText(raw, 6)
+	if meta.Persona != "穿搭博主" || meta.DefaultCount != 5 || meta.StyleStrategy != StyleStrategyPoolAI {
+		t.Fatalf("unexpected meta: %+v", meta)
+	}
+	if len(items) != 6 {
+		t.Fatalf("expected 6 parsed items, got %d", len(items))
+	}
+	if items[0].Topic != "梨形身材秋冬大衣避坑指南" || items[0].ImageCount != 6 || items[0].StyleOverride != "" {
+		t.Fatalf("item 0 mismatch: %+v", items[0])
+	}
+	if items[1].Topic != "小个子通勤羽绒服叠穿公式" || items[1].ImageCount != 4 || items[1].StyleOverride != "FA-002" {
+		t.Fatalf("item 1 mismatch: %+v", items[1])
+	}
+	if items[2].Topic != "平价毛衣实测对比" || items[2].ImageCount != 7 || items[2].StyleOverride != "FA-013" {
+		t.Fatalf("item 2 mismatch: %+v", items[2])
+	}
+	if items[3].Topic != "早八5分钟极简胶囊衣橱" || items[3].ImageCount != 8 {
+		t.Fatalf("item 3 inline count mismatch: %+v", items[3])
+	}
+	if items[4].Topic != "北方暖气房室内外温差穿搭" || items[4].ImageCount != 5 {
+		t.Fatalf("item 4 default_count fallback mismatch: %+v", items[4])
+	}
+	if items[5].ImageCount != 12 {
+		t.Fatalf("expected imageCount clamped to 12, got %d", items[5].ImageCount)
+	}
+
+	formatted := FormatTopicsText("穿搭博主", 5, StyleStrategyPoolAI, items)
+	reparsed, reparsedMeta := ParseTopicsText(formatted, 6)
+	if reparsedMeta.DefaultCount != 5 || len(reparsed) != len(items) {
+		t.Fatalf("round-trip mismatch: meta=%+v len=%d", reparsedMeta, len(reparsed))
+	}
+	if reparsed[1].StyleOverride != "FA-002" || reparsed[2].StyleOverride != "FA-013" {
+		t.Fatalf("style overrides lost in round-trip: %+v %+v", reparsed[1], reparsed[2])
+	}
+
+	// Incremental merge must preserve already-done items intact while updating pending items.
+	existing := []BatchTopicItem{
+		{ID: "tp_done_1", Topic: "梨形身材秋冬大衣避坑指南", ImageCount: 6, Enabled: true, Status: "done", RunID: "run_1", PostID: "post_1", ResolvedStyle: "FA-001"},
+		{ID: "tp_pend_2", Topic: "小个子通勤羽绒服叠穿公式", ImageCount: 4, Enabled: true, Status: "pending"},
+	}
+	incoming := []BatchTopicItem{
+		{Topic: "梨形身材秋冬大衣避坑指南", ImageCount: 3, StyleOverride: "FA-999", Enabled: true},
+		{Topic: "小个子通勤羽绒服叠穿公式", ImageCount: 8, StyleOverride: "FA-002", Enabled: true},
+		{Topic: "新增的第3条选题", ImageCount: 5, Enabled: true},
+	}
+	merged := MergeBatchTopicItems(existing, incoming, 6)
+	if len(merged) != 3 {
+		t.Fatalf("expected 3 merged items, got %d", len(merged))
+	}
+	if merged[0].ID != "tp_done_1" || merged[0].Status != "done" || merged[0].PostID != "post_1" || merged[0].ImageCount != 6 {
+		t.Fatalf("done item should remain untouched on re-import, got %+v", merged[0])
+	}
+	if merged[1].ID != "tp_pend_2" || merged[1].ImageCount != 8 || merged[1].StyleOverride != "FA-002" {
+		t.Fatalf("pending item should update cleanly, got %+v", merged[1])
+	}
+	if merged[2].Topic != "新增的第3条选题" || merged[2].Status != "pending" {
+		t.Fatalf("new item mismatch: %+v", merged[2])
+	}
+}
+
+func TestXHSBatchPersonaAndTopicFileEndpoints(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	rrList := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/personas", nil)
+	if rrList.Code != 200 || !strings.Contains(rrList.Body.String(), "preset_pet") {
+		t.Fatalf("expected builtin personas, got %d %s", rrList.Code, rrList.Body.String())
+	}
+
+	rrSave := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/personas", map[string]any{
+		"name":              "柯基博主测试",
+		"niche":             "宠物博主（柯基养狗避坑）",
+		"audience":          "新手狗家长",
+		"tone":              "真实体验",
+		"defaultImageCount": 6,
+	})
+	if rrSave.Code != 200 {
+		t.Fatalf("save persona failed: %d %s", rrSave.Code, rrSave.Body.String())
+	}
+	var saved struct {
+		Persona PersonaProfile `json:"persona"`
+	}
+	_ = json.Unmarshal(rrSave.Body.Bytes(), &saved)
+	if saved.Persona.ID == "" {
+		t.Fatalf("expected saved persona ID")
+	}
+
+	rrDelPreset := doReq(t, h, srv.Token, http.MethodDelete, "/api/canvas/personas/preset_pet", nil)
+	if rrDelPreset.Code != 400 {
+		t.Fatalf("expected 400 deleting builtin preset, got %d", rrDelPreset.Code)
+	}
+	rrDelCustom := doReq(t, h, srv.Token, http.MethodDelete, "/api/canvas/personas/"+saved.Persona.ID, nil)
+	if rrDelCustom.Code != 200 {
+		t.Fatalf("delete custom persona failed: %d %s", rrDelCustom.Code, rrDelCustom.Body.String())
+	}
+
+	// Export & re-import topic .txt file
+	exportDir := t.TempDir()
+	rrExp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/topics/export-file", map[string]any{
+		"personaLabel":  "宠物博主",
+		"defaultCount":  6,
+		"styleStrategy": "pool_round_robin",
+		"dir":           exportDir,
+		"filename":      "pet_topics",
+		"items": []map[string]any{
+			{"topic": "幼犬接回家前7天必避5个坑", "imageCount": 6, "enabled": true},
+			{"topic": "狗粮配料表3步看懂真假肉", "imageCount": 4, "styleOverride": "FA-002", "enabled": true},
+		},
+	})
+	if rrExp.Code != 200 {
+		t.Fatalf("export topics failed: %d %s", rrExp.Code, rrExp.Body.String())
+	}
+	var expResp struct {
+		Path string `json:"path"`
+	}
+	_ = json.Unmarshal(rrExp.Body.Bytes(), &expResp)
+	if _, err := os.Stat(expResp.Path); err != nil {
+		t.Fatalf("exported topics file missing: %v", err)
+	}
+
+	rrImp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/topics/import-file", map[string]any{
+		"path":         expResp.Path,
+		"defaultCount": 6,
+	})
+	if rrImp.Code != 200 {
+		t.Fatalf("import topics failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impResp struct {
+		Items []BatchTopicItem `json:"items"`
+		Meta  TopicsTextMeta   `json:"meta"`
+	}
+	_ = json.Unmarshal(rrImp.Body.Bytes(), &impResp)
+	if len(impResp.Items) != 2 || impResp.Items[1].StyleOverride != "FA-002" || impResp.Meta.StyleStrategy != StyleStrategyPoolRoundRobin {
+		t.Fatalf("unexpected imported topics: %+v meta=%+v", impResp.Items, impResp.Meta)
+	}
+}
+
+func TestXHSBatchStyleStrategies(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	prevPack := resources.Current()
+	resources.SetCurrent(&resources.Pack{
+		Styles: []resources.Style{
+			{Number: "FA-001", NameZh: "温柔彩铅", Source: "official", Unlocked: true},
+			{Number: "FA-002", NameZh: "治愈水彩", Source: "official", Unlocked: true},
+			{Number: "EX-999", NameZh: "未解锁独占", Source: "exclusive", Unlocked: false},
+		},
+	})
+	t.Cleanup(func() { resources.SetCurrent(prevPack) })
+
+	runner := srv.xhsBatch()
+	baseDoc := &XHSBatchDoc{
+		StylePool: []string{"FA-001", "FA-002"},
+		VisualConfig: BatchVisualConfig{
+			Style1: "FA-001",
+		},
+		Items: []BatchTopicItem{
+			{ID: "t1", Topic: "主题1", Enabled: true},
+			{ID: "t2", Topic: "主题2", Enabled: true},
+			{ID: "t3", Topic: "主题3", StyleOverride: "MY-S-007", Enabled: true},
+		},
+	}
+
+	// 1. Single fixed style
+	baseDoc.StyleStrategy = StyleStrategySingle
+	if code, _, _ := runner.resolveDeterministicStyle(context.Background(), baseDoc, 0); code != "FA-001" {
+		t.Fatalf("single strategy expected FA-001, got %q", code)
+	}
+	// Per-topic override takes precedence in any mode
+	if code, _, _ := runner.resolveDeterministicStyle(context.Background(), baseDoc, 2); code != "MY-S-007" {
+		t.Fatalf("styleOverride expected MY-S-007, got %q", code)
+	}
+
+	// 2. Pool round-robin
+	baseDoc.StyleStrategy = StyleStrategyPoolRoundRobin
+	c0, _, _ := runner.resolveDeterministicStyle(context.Background(), baseDoc, 0)
+	c1, _, _ := runner.resolveDeterministicStyle(context.Background(), baseDoc, 1)
+	if c0 != "FA-001" || c1 != "FA-002" {
+		t.Fatalf("pool round-robin expected FA-001 then FA-002, got %q, %q", c0, c1)
+	}
+
+	// 3. Pool AI passes only pool candidates
+	baseDoc.StyleStrategy = StyleStrategyPoolAI
+	fixed, _, cands := runner.resolveDeterministicStyle(context.Background(), baseDoc, 0)
+	if fixed != "" || len(cands) != 2 {
+		t.Fatalf("pool_ai expected 2 pool candidates, got fixed=%q len=%d", fixed, len(cands))
+	}
+
+	// 4. AI Auto excludes locked exclusive styles
+	baseDoc.StyleStrategy = StyleStrategyAIAuto
+	_, _, autoCands := runner.resolveDeterministicStyle(context.Background(), baseDoc, 0)
+	for _, st := range autoCands {
+		if st.Number == "EX-999" {
+			t.Fatalf("ai_auto must exclude locked exclusive style EX-999")
+		}
+	}
+
+	// 5. Pinned resolvedStyle never drifts on resume
+	baseDoc.Items[0].ResolvedStyle = "FA-002"
+	if code, _, _ := runner.resolveDeterministicStyle(context.Background(), baseDoc, 0); code != "FA-002" {
+		t.Fatalf("pinned resolvedStyle drifted to %q", code)
+	}
+}
+
+func setupMockOpenAIForBatch(t *testing.T) (*httptest.Server, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	const tinyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	var textHits atomic.Int32
+	var imgHits atomic.Int32
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			textHits.Add(1)
+			var req struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			sysMsg := ""
+			if len(req.Messages) > 0 {
+				sysMsg = req.Messages[0].Content
+			}
+			reply := ""
+			if strings.Contains(sysMsg, "分镜") {
+				reply = `{"style":"FA-002","styleReason":"暖色调治愈水彩更贴合","slides":[{"role":"cover","title":"封面","theme":"治愈系封面画面","text":"封面主标题"},{"role":"body","title":"要点1","theme":"第1个干货步骤画面","text":"要点1文字"}]}`
+			} else if strings.Contains(sysMsg, "爆款选题") {
+				reply = `{"topics":[{"topic":"柯基换季掉毛3步护理法","angle":"实操清单","imageCount":4},{"topic":"新手狗粮避坑指南","angle":"配料表拆解","imageCount":6}]}`
+			} else {
+				reply = `{"titles":["实测有效的避坑指南！","新手必看清单"],"content":"干货正文内容，呼应每张配图。","tags":["宠物干货","新手养狗"]}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": reply}},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "/images/generations"):
+			imgHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"b64_json": tinyPNG}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockAPI.Close)
+
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockxhs",
+			Name:    "MockXHS",
+			Kind:    "openai",
+			Purpose: "both",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models: []settings.Model{
+				{ID: "txt-1", Label: "Txt 1", Kind: "text"},
+				{ID: "img-1", Label: "Img 1", Kind: "image"},
+			},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+	_ = secrets.Set("provider:mockxhs", "sk-test-key")
+	// Make sure mock PNG decode works in fitRatio34JPEG
+	_, _ = base64.StdEncoding.DecodeString(tinyPNG)
+	return mockAPI, &textHits, &imgHits
+}
+
+func waitForBatchStatus(t *testing.T, srv *Server, batchID string, wantStatuses ...string) *XHSBatchDoc {
+	t.Helper()
+	want := map[string]bool{}
+	for _, s := range wantStatuses {
+		want[s] = true
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		b, err := srv.xhsBatch().loadDoc(batchID)
+		if err == nil && want[b.Status] {
+			return b
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	b, _ := srv.xhsBatch().loadDoc(batchID)
+	t.Fatalf("timed out waiting for batch %s to reach %v (current=%+v)", batchID, wantStatuses, b)
+	return nil
+}
+
+func TestXHSBatchCanaryPauseResumeExportAndStartupRecovery(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	_, _, imgHits := setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 30 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 2)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	h := srv.Handler()
+
+	// 1. Test AI batch topics generation endpoint
+	rrGen := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/topics/generate", map[string]any{
+		"persona":           map[string]any{"name": "宠物博主", "niche": "柯基科学喂养"},
+		"count":             2,
+		"defaultImageCount": 4,
+		"modelRef":          "mockxhs:txt-1",
+	})
+	if rrGen.Code != 200 || !strings.Contains(rrGen.Body.String(), "柯基换季掉毛3步护理法") {
+		t.Fatalf("topics generate failed: %d %s", rrGen.Code, rrGen.Body.String())
+	}
+
+	// 2. Start 3-topic batch in canary mode + pool_ai style strategy
+	rrStart := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/start", map[string]any{
+		"title":         "柯基批量小红书",
+		"gateMode":      "canary",
+		"styleStrategy": "pool_ai",
+		"stylePool":     []string{"FA-001", "FA-002"},
+		"onError":       "pause",
+		"persona":       map[string]any{"name": "宠物博主", "niche": "柯基科学喂养", "tone": "真实体验", "defaultImageCount": 2},
+		"visualConfig":  map[string]any{"modelRef": "mockxhs:img-1", "resolution": "1k", "ratio": "3:4"},
+		"copyConfig":    map[string]any{"platform": "xiaohongshu", "tone": "真实体验", "modelRef": "mockxhs:txt-1"},
+		"items": []map[string]any{
+			{"id": "tp_1", "topic": "柯基掉毛3步护理", "imageCount": 2, "enabled": true},
+			{"id": "tp_2", "topic": "幼犬狗粮配料表避坑", "imageCount": 2, "enabled": true},
+			{"id": "tp_3", "topic": "新手遛狗牵引绳挑选", "imageCount": 2, "enabled": true},
+		},
+	})
+	if rrStart.Code != 200 {
+		t.Fatalf("batch start failed: %d %s", rrStart.Code, rrStart.Body.String())
+	}
+	var startResp struct {
+		Batch XHSBatchDoc `json:"batch"`
+	}
+	_ = json.Unmarshal(rrStart.Body.Bytes(), &startResp)
+	batchID := startResp.Batch.ID
+
+	// Should automatically pause after topic 1 completes!
+	afterCanary := waitForBatchStatus(t, srv, batchID, "paused_canary")
+	if afterCanary.Items[0].Status != "done" || afterCanary.Items[0].PostID == "" || afterCanary.Items[0].ResolvedStyle != "FA-002" {
+		t.Fatalf("canary topic 0 unexpected: %+v", afterCanary.Items[0])
+	}
+	if afterCanary.Items[1].Status != "pending" || afterCanary.Items[2].Status != "pending" {
+		t.Fatalf("topics 1 and 2 should remain pending during canary pause: %+v %+v", afterCanary.Items[1], afterCanary.Items[2])
+	}
+
+	// 3. Mid-flight edit while paused: modify topic 3 title & image count to 3!
+	rrPatch := doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/batch/"+batchID+"/items", map[string]any{
+		"items": []map[string]any{
+			{"id": "tp_1", "topic": "柯基掉毛3步护理", "imageCount": 2, "enabled": true},
+			{"id": "tp_2", "topic": "幼犬狗粮配料表避坑", "imageCount": 2, "enabled": true},
+			{"id": "tp_3", "topic": "新手遛狗防爆冲胸背带推荐", "imageCount": 3, "enabled": true},
+		},
+	})
+	if rrPatch.Code != 200 {
+		t.Fatalf("patch items failed: %d %s", rrPatch.Code, rrPatch.Body.String())
+	}
+
+	// 4. Resume and wait for full completion
+	rrRes := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/resume", nil)
+	if rrRes.Code != 200 {
+		t.Fatalf("resume failed: %d %s", rrRes.Code, rrRes.Body.String())
+	}
+	doneDoc := waitForBatchStatus(t, srv, batchID, "completed")
+	for i, it := range doneDoc.Items {
+		if it.Status != "done" || it.PostID == "" || it.RunID == "" {
+			t.Fatalf("topic %d not completed cleanly: %+v", i, it)
+		}
+	}
+	if len(doneDoc.Items[2].PlanSlides) != 3 {
+		t.Fatalf("mid-flight edited topic 3 expected 3 slides, got %d", len(doneDoc.Items[2].PlanSlides))
+	}
+	// Total images generated: 2 + 2 + 3 = 7 (topic 1 was NOT re-generated on resume!)
+	if got := imgHits.Load(); got != 7 {
+		t.Fatalf("expected exactly 7 image generations (no duplicate topic 1), got %d", got)
+	}
+
+	// 5. Batch export all 3 posts
+	exportDest := t.TempDir()
+	rrExpAll := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/export-all", map[string]any{
+		"dest": exportDest,
+	})
+	if rrExpAll.Code != 200 {
+		t.Fatalf("export-all failed: %d %s", rrExpAll.Code, rrExpAll.Body.String())
+	}
+	var expAll struct {
+		Count int      `json:"count"`
+		Dirs  []string `json:"dirs"`
+	}
+	_ = json.Unmarshal(rrExpAll.Body.Bytes(), &expAll)
+	if expAll.Count != 3 || len(expAll.Dirs) != 3 {
+		t.Fatalf("expected 3 exported note dirs, got %+v", expAll)
+	}
+	for _, d := range expAll.Dirs {
+		if _, err := os.Stat(filepath.Join(d, "笔记文案.txt")); err != nil {
+			t.Fatalf("missing 笔记文案.txt in %s", d)
+		}
+		if _, err := os.Stat(filepath.Join(d, "01.jpg")); err != nil {
+			t.Fatalf("missing 01.jpg in %s", d)
+		}
+	}
+
+	// 6. Test partial retry (copy only) preserves runId & images without re-generating images
+	prevImgHits := imgHits.Load()
+	rrRetryCopy := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+batchID+"/items/tp_1/retry", map[string]any{
+		"stage": "copy",
+	})
+	if rrRetryCopy.Code != 200 {
+		t.Fatalf("retry copy failed: %d %s", rrRetryCopy.Code, rrRetryCopy.Body.String())
+	}
+	_ = waitForBatchStatus(t, srv, batchID, "completed")
+	if imgHits.Load() != prevImgHits {
+		t.Fatalf("copy-only retry should not trigger any new image generation")
+	}
+
+	// 7. Test crash/restart startup recovery: mark a doc "running" and call RecoverOnStartup
+	srv.xhsBatch().mu.Lock()
+	simDoc, _ := srv.xhsBatch().loadDoc(batchID)
+	simDoc.Status = "running"
+	simDoc.Items[1].Status = "planning"
+	_ = srv.xhsBatch().saveDocLocked(simDoc)
+	srv.xhsBatch().mu.Unlock()
+
+	if n := srv.xhsBatch().RecoverOnStartup(); n != 1 {
+		t.Fatalf("expected 1 recovered batch on startup, got %d", n)
+	}
+	rec, _ := srv.xhsBatch().loadDoc(batchID)
+	if rec.Status != "paused_recovered" || rec.Items[1].Status != "pending" {
+		t.Fatalf("unexpected recovered state: status=%q item1=%q", rec.Status, rec.Items[1].Status)
+	}
+}
+
+func TestXHSBatchPlanFirstGate(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	_, _, imgHits := setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 30 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 2)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	h := srv.Handler()
+	rrStart := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/start", map[string]any{
+		"title":         "全审分镜测试",
+		"gateMode":      "plan_first",
+		"styleStrategy": "single",
+		"persona":       map[string]any{"name": "效率博主", "niche": "AI 工具", "defaultImageCount": 2},
+		"visualConfig":  map[string]any{"modelRef": "mockxhs:img-1", "style1": "FA-001", "resolution": "1k", "ratio": "3:4"},
+		"copyConfig":    map[string]any{"platform": "xiaohongshu", "modelRef": "mockxhs:txt-1"},
+		"items": []map[string]any{
+			{"id": "p1", "topic": "AI 提效技巧 1", "imageCount": 2, "enabled": true},
+			{"id": "p2", "topic": "AI 提效技巧 2", "imageCount": 2, "enabled": true},
+		},
+	})
+	if rrStart.Code != 200 {
+		t.Fatalf("start plan_first failed: %d %s", rrStart.Code, rrStart.Body.String())
+	}
+	var startResp struct {
+		Batch XHSBatchDoc `json:"batch"`
+	}
+	_ = json.Unmarshal(rrStart.Body.Bytes(), &startResp)
+
+	planned := waitForBatchStatus(t, srv, startResp.Batch.ID, "paused_plan_review")
+	if imgHits.Load() != 0 {
+		t.Fatalf("plan_first must not generate any images before user approval, got %d", imgHits.Load())
+	}
+	if planned.Items[0].Status != "plan_ready" || planned.Items[1].Status != "plan_ready" {
+		t.Fatalf("expected all enabled topics plan_ready, got %q %q", planned.Items[0].Status, planned.Items[1].Status)
+	}
+
+	// Approve plan and resume -> should generate 4 images and complete
+	rrRes := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+startResp.Batch.ID+"/resume", nil)
+	if rrRes.Code != 200 {
+		t.Fatalf("resume plan_first failed: %d %s", rrRes.Code, rrRes.Body.String())
+	}
+	done := waitForBatchStatus(t, srv, startResp.Batch.ID, "completed")
+	if imgHits.Load() != 4 || done.Items[0].PostID == "" || done.Items[1].PostID == "" {
+		t.Fatalf("expected 4 images and 2 posts after approval, got imgs=%d items=%+v", imgHits.Load(), done.Items)
+	}
+}

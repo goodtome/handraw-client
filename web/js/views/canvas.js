@@ -6,6 +6,7 @@ import {
   openBatchUnlockModal,
 } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
+import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode } from "./canvas-xhs-batch.js";
 import { buildGroupedModelSelect } from "./create.js";
 import {
   MAX_REF_IMAGES,
@@ -171,6 +172,7 @@ const PARAM_LABELS = {
 };
 
 const NODE_MENU_ENTRIES = [
+  ...XHS_BATCH_NODE_ENTRIES,
   { type: "reference", name: "🖼️ 参考图", group: "生成流程", detail: "添加 1~6 张参考图并说明每张图的作用（角色/姿势/画风等）", out: true },
   { type: "parameters", name: "🎛️ 出图参数", group: "生成流程", detail: "在一张卡里编辑主题、画面文字、参考图、画风、图型和比例", out: true },
   { type: "output", name: "🚀 批量出图", group: "生成流程", detail: "接收参数与参考图，设置模型、分辨率与每组张数", in: true },
@@ -336,9 +338,12 @@ function dedupeGraphEdges(edges) {
 function normalizeGraphData(raw, catalog, recipes) {
   const nodes = Array.isArray(raw?.nodes) ? cloneData(raw.nodes) : [];
   const edges = dedupeGraphEdges(Array.isArray(raw?.edges) ? cloneData(raw.edges) : []);
-  const hasV2 = nodes.some((n) => ["parameters", "parameter", "reference", "combine", "output", "copy", "post"].includes(n.type));
+  const hasV2 = nodes.some((n) => ["parameters", "parameter", "reference", "combine", "output", "copy", "post", "persona", "topics", "batch_runner"].includes(n.type));
   if (hasV2 || !nodes.length) {
     const cleanNodes = (nodes.length ? nodes : blankGraph(catalog).nodes).map((n) => {
+      if (n.type === "persona" || n.type === "topics" || n.type === "batch_runner") {
+        return normalizeXhsBatchNode(n, catalog);
+      }
       if (n.type === "reference") {
         return {
           ...n,
@@ -557,7 +562,8 @@ export async function renderCanvas(host, ctx, params = {}) {
       selectedEdgeId: "",
       connectFrom: "",
       dirty: false,
-      activePanel: requestedDocId ? "" : "assistant", // "" | "assistant" | "preview" | "history"
+      activePanel: requestedDocId ? "" : "assistant", // "" | "assistant" | "preview" | "history" | "batch"
+      activeBatchId: "",
       assistantPrompt: "",
       assistantModelRef: modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
       assistantBusy: false,
@@ -1142,6 +1148,10 @@ export async function renderCanvas(host, ctx, params = {}) {
     ctxWorldPos = { x: Math.max(16, Math.round(worldX)), y: Math.max(16, Math.round(worldY)) };
     clear(ctxMenuEl);
     const items = [
+      { label: "🪪 添加博主身份节点", hint: "宠物/穿搭等账号人设", fn: () => addNodeOfType("persona", "", ctxWorldPos) },
+      { label: "📋 添加批量选题节点", hint: "AI 出题 / .txt 导入保存", fn: () => addNodeOfType("topics", "", ctxWorldPos) },
+      { label: "🔁 添加轮询出图+文节点", hint: "小红书批量生产与续跑", fn: () => addNodeOfType("batch_runner", "", ctxWorldPos) },
+      { sep: true },
       { label: "🖼️ 添加参考图节点", hint: "支持多图与作用说明", fn: () => addNodeOfType("reference", "", ctxWorldPos) },
       { label: "🎛️ 添加出图参数卡", hint: "主题/画风/图型/比例", fn: () => addNodeOfType("parameters", "", ctxWorldPos) },
       { label: "🚀 添加批量出图节点", hint: "模型/分辨率/预览", fn: () => addNodeOfType("output", "", ctxWorldPos) },
@@ -1193,6 +1203,20 @@ export async function renderCanvas(host, ctx, params = {}) {
     drawerBody
   );
 
+  const recoverableBanner = el("div", { class: "pc-xhs-recover-banner", hidden: true, role: "status" });
+
+  const xhsBatch = createXhsBatchController({
+    state,
+    ctx,
+    catalog,
+    modRes,
+    recordEdit: (...args) => recordEdit(...args),
+    renderWorkspace: () => renderWorkspace(),
+    renderDrawer: () => renderDrawer(),
+    saveCanvas: () => saveCanvas(),
+    normalizeRefList,
+  });
+
   const workspaceArea = el("div", { class: "pc-workspace" },
     floatingControls,
     edgeActionsBar,
@@ -1204,7 +1228,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     ctxMenuEl
   );
 
-  root.appendChild(el("div", { class: "pc-stage" }, headerBar, workspaceArea));
+  root.appendChild(el("div", { class: "pc-stage" }, headerBar, recoverableBanner, workspaceArea));
+  xhsBatch.checkRecoverableBatches(recoverableBanner);
 
   // ==================== Coordinate, Pan, Zoom, Paste & Drop ====================
   function clientToWorld(clientX, clientY) {
@@ -1460,15 +1485,25 @@ export async function renderCanvas(host, ctx, params = {}) {
     const fromNode = state.graph.nodes.find((n) => n.id === fromId);
     const toNode = state.graph.nodes.find((n) => n.id === toId);
     if (!fromNode || !toNode) return "节点不存在";
-    if (toNode.type === "post") {
+    if (toNode.type === "topics") {
+      if (fromNode.type !== "persona") return "批量选题节点只接收「博主身份」节点";
+    } else if (toNode.type === "batch_runner") {
+      if (!["persona", "topics", "parameters", "parameter", "reference", "combine", "copy"].includes(fromNode.type)) {
+        return "轮询出图+文节点仅接收身份、选题、参数、参考图或文案配置节点";
+      }
+    } else if (fromNode.type === "persona" || fromNode.type === "topics" || fromNode.type === "batch_runner") {
+      if (fromNode.type === "persona") return "博主身份节点只能连到「批量选题」或「轮询出图+文」节点";
+      if (fromNode.type === "topics") return "批量选题节点只能连到「轮询出图+文」节点";
+      return "轮询出图+文节点已是批量终点，会自动生成独立笔记";
+    } else if (toNode.type === "post") {
       if (fromNode.type !== "output" && fromNode.type !== "copy") return "笔记节点只接收「批量出图」和「文案生成」节点";
       if (fromNode.type === "copy" && state.graph.edges.some((e) => e.to === toId && state.graph.nodes.find((n) => n.id === e.from)?.type === "copy")) {
         return "一个笔记节点只能连接一个文案节点";
       }
-    } else if (fromNode.type === "output" || fromNode.type === "copy" || fromNode.type === "post" || toNode.type === "parameter" || toNode.type === "parameters" || toNode.type === "reference") {
+    } else if (fromNode.type === "output" || fromNode.type === "copy" || fromNode.type === "post" || toNode.type === "parameter" || toNode.type === "parameters" || toNode.type === "reference" || toNode.type === "persona") {
       return fromNode.type === "output" || fromNode.type === "copy"
         ? "出图/文案节点的结果只能连到「笔记」节点"
-        : "只能从参考图/参数/组合右侧连接到组合/出图/文案左侧";
+        : "只能从上游输出圆点连接到下游输入圆点";
     }
     if (state.graph.edges.some((e) => e.from === fromId && e.to === toId)) return "连线已存在";
     // Cycle detection
@@ -2044,6 +2079,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (copy.type === "output") delete copy.runId;
     if (copy.type === "copy") copy.result = null;
     if (copy.type === "post") { copy.postId = ""; copy.postSig = ""; copy.preview = null; copy.textConflict = false; }
+    if (copy.type === "batch_runner") copy.batchId = "";
     state.graph.nodes.push(copy);
     state.selectedId = copy.id;
     recordEdit(true);
@@ -2057,6 +2093,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "combine" ? "参数组合"
       : node.type === "copy" ? (node.title || "文案生成")
       : node.type === "post" ? (node.title || "笔记")
+      : node.type === "persona" ? (node.title || "博主身份")
+      : node.type === "topics" ? (node.title || "批量选题清单")
+      : node.type === "batch_runner" ? (node.title || "轮询出图 + 文案")
       : "批量出图";
 
     const typeCls = node.type === "parameters" ? " pc-parameter-group"
@@ -2064,6 +2103,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "output" ? " pc-output-node"
       : node.type === "copy" ? " pc-copy-node"
       : node.type === "post" ? " pc-post-node"
+      : node.type === "persona" ? " pc-xhs-persona-node"
+      : node.type === "topics" ? " pc-xhs-topics-node"
+      : node.type === "batch_runner" ? " pc-xhs-batch-node"
       : "";
 
     const card = el("section", {
@@ -2073,8 +2115,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     });
 
     if (!guidedMode) {
-      const hasIn = node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post";
-      const hasOut = node.type !== "post";
+      const hasIn = node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner";
+      const hasOut = node.type !== "post" && node.type !== "batch_runner";
       if (hasIn) {
         const inPort = el("button", {
           type: "button",
@@ -2609,6 +2651,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
     } else if (node.type === "post") {
       body.append(...renderPostNodeBody(node));
+    } else if (node.type === "persona") {
+      body.append(...xhsBatch.renderPersonaNodeBody(node));
+    } else if (node.type === "topics") {
+      body.append(...xhsBatch.renderTopicsNodeBody(node));
+    } else if (node.type === "batch_runner") {
+      body.append(...xhsBatch.renderBatchRunnerNodeBody(node));
     }
     if (node.type === "output" && node.runId && !postNodeFor(node) && state.graph.nodes.some((n) => n.type === "copy" && n.result)) {
       body.appendChild(el("button", {
@@ -3080,6 +3128,11 @@ export async function renderCanvas(host, ctx, params = {}) {
     previewBtn.classList.toggle("btn-primary", state.activePanel === "preview");
     clear(drawerBody);
 
+    if (state.activePanel === "batch") {
+      await xhsBatch.renderBatchDrawer(drawerBody, drawerTitle);
+      return;
+    }
+
     if (state.activePanel === "assistant") {
       drawerTitle.textContent = "✨ AI 画布助手";
       const promptIn = el("textarea", {
@@ -3491,11 +3544,27 @@ export async function renderCanvas(host, ctx, params = {}) {
         x: customPos ? customPos.x : (outs.length ? Math.round(rightMost + 60) : x),
         y: customPos ? customPos.y : (outs.length ? Math.round(Math.min(...outs.map((n) => n.y || 0)) + 120) : y),
       };
+    } else if (type === "persona") {
+      node = normalizeXhsBatchNode({ id, type: "persona", title: "博主身份", x, y }, catalog);
+    } else if (type === "topics") {
+      node = normalizeXhsBatchNode({ id, type: "topics", title: "批量选题清单", x, y }, catalog);
+    } else if (type === "batch_runner") {
+      node = normalizeXhsBatchNode({ id, type: "batch_runner", title: "轮询出图 + 文案", x, y }, catalog);
     } else {
       node = { id, type: "output", mode: "cartesian", repeat: 1, resolution: "1k", x, y };
     }
     state.graph.nodes.push(node);
     if (type === "post" && !customPos) wirePostNode(node);
+    if (type === "topics" && !customPos) {
+      const pSrc = existing.find((n) => n.type === "persona");
+      if (pSrc && !canConnect(pSrc.id, id)) state.graph.edges.push({ id: uid("edge"), from: pSrc.id, to: id });
+    }
+    if (type === "batch_runner" && !customPos) {
+      for (const srcType of ["persona", "topics", "parameters", "reference"]) {
+        const src = existing.find((n) => n.type === srcType);
+        if (src && !canConnect(src.id, id)) state.graph.edges.push({ id: uid("edge"), from: src.id, to: id });
+      }
+    }
     if (type === "copy" && !customPos) {
       const src = existing.find((n) => n.type === "combine") || existing.find((n) => n.type === "parameters");
       if (src && !canConnect(src.id, id)) {
@@ -3512,7 +3581,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const paint = () => {
       clear(listBox);
       const q = searchIn.value.trim().toLowerCase();
-      ["生成流程", "高级节点", "单项参数"].forEach((grp) => {
+      ["小红书批量", "生成流程", "高级节点", "单项参数"].forEach((grp) => {
         const items = NODE_MENU_ENTRIES.filter((it) => it.group === grp && `${it.name} ${it.detail} ${it.parameter || ""}`.toLowerCase().includes(q));
         if (!items.length) return;
         listBox.appendChild(el("span", { class: "studio-row-label", style: { marginTop: "6px" } }, grp));
@@ -3666,8 +3735,13 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   async function runAllOutputs() {
+    const batchRunners = state.graph.nodes.filter((n) => n.type === "batch_runner");
     const outNodes = state.graph.nodes.filter((n) => n.type === "output");
     const copyNodes = state.graph.nodes.filter((n) => n.type === "copy");
+    if (batchRunners.length && !outNodes.length) {
+      await xhsBatch.startOrSyncBatch(batchRunners[0]);
+      return;
+    }
     const validOuts = outNodes.filter((n) => {
       const e = expandOutputNode(n);
       return !e.error && e.items.length > 0;
@@ -3886,6 +3960,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       document.removeEventListener("click", onDocClick);
       unbindPaste();
       unsub();
+      return;
+    }
+    if (msg.type === "xhs_batch") {
+      xhsBatch.handleBatchSSE(msg.data);
       return;
     }
     const rid = msg.data?.runId || msg.data?.id;

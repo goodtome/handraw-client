@@ -838,39 +838,45 @@ func resolveItemRefsAndDirective(baseRefs []string, baseMeta []RunRefMeta, it ge
 	return refs, strings.Join(lines, "\n"), metas
 }
 
+type generateRequest struct {
+	Mode                  string           `json:"mode"` // quick | single | series | article | canvas | edit | compare
+	Title                 string           `json:"title"`
+	OriginalRequest       string           `json:"originalRequest"`
+	ModelRef              string           `json:"modelRef"` // site:<id> | <providerId>:<modelId>
+	Resolution            string           `json:"resolution"`
+	Quality               string           `json:"quality"`
+	Count                 int              `json:"count"` // variants for single
+	Confirmed             bool             `json:"confirmed"`
+	GroupID               string           `json:"groupId"`
+	ParentID              string           `json:"parentId"`
+	ForkOf                string           `json:"forkOf"`
+	Recipe                json.RawMessage  `json:"recipe"`
+	DirectPrompt          bool             `json:"directPrompt"`
+	PromptCustomized      bool             `json:"promptCustomized"`
+	CustomPrompt          string           `json:"customPrompt"`
+	Annotations           []map[string]any `json:"annotations"`
+	MaskDataURL           string           `json:"maskDataUrl"`
+	AnnotatedGuideDataURL string           `json:"annotatedGuideDataUrl"`
+	Refs                  []string         `json:"refs"`
+	RefMeta               []RunRefMeta     `json:"refMeta"`
+	GalleryRefs           []GalleryRef     `json:"galleryRefs"`
+	Items                 []generateItem   `json:"items"`
+	Input                 prompt.Input     `json:"input"`
+	AutoShareSkip         bool             `json:"autoShareSkip"`
+	AutoSharePrice        int              `json:"autoSharePrice"`
+}
+
 func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
-	p, err := s.pack()
-	if err != nil {
+	var body generateRequest
+	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	var body struct {
-		Mode                  string           `json:"mode"` // quick | single | series | article | canvas | edit | compare
-		Title                 string           `json:"title"`
-		OriginalRequest       string           `json:"originalRequest"`
-		ModelRef              string           `json:"modelRef"` // site:<id> | <providerId>:<modelId>
-		Resolution            string           `json:"resolution"`
-		Quality               string           `json:"quality"`
-		Count                 int              `json:"count"` // variants for single
-		Confirmed             bool             `json:"confirmed"`
-		GroupID               string           `json:"groupId"`
-		ParentID              string           `json:"parentId"`
-		ForkOf                string           `json:"forkOf"`
-		Recipe                json.RawMessage  `json:"recipe"`
-		DirectPrompt          bool             `json:"directPrompt"`
-		PromptCustomized      bool             `json:"promptCustomized"`
-		CustomPrompt          string           `json:"customPrompt"`
-		Annotations           []map[string]any `json:"annotations"`
-		MaskDataURL           string           `json:"maskDataUrl"`
-		AnnotatedGuideDataURL string           `json:"annotatedGuideDataUrl"`
-		Refs                  []string         `json:"refs"`
-		RefMeta               []RunRefMeta     `json:"refMeta"`
-		GalleryRefs           []GalleryRef     `json:"galleryRefs"`
-		Items                 []generateItem   `json:"items"`
-		Input                 prompt.Input     `json:"input"`
-		AutoShareSkip         bool             `json:"autoShareSkip"`
-		AutoSharePrice        int              `json:"autoSharePrice"`
-	}
-	if err := decode(r, &body); err != nil {
+	return s.executeGenerate(r.Context(), body)
+}
+
+func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map[string]any, error) {
+	p, err := s.pack()
+	if err != nil {
 		return nil, err
 	}
 	if body.Mode == "" {
@@ -907,7 +913,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 	// Resolve extensible gallery references (e.g. hairstyles, poses) into prompt cues and reference images (#48).
 	var galCtx resolvedGalleryContext
 	if len(body.GalleryRefs) > 0 {
-		galCtx = s.resolveGalleryRefs(r.Context(), body.GalleryRefs)
+		galCtx = s.resolveGalleryRefs(ctx, body.GalleryRefs)
 		if len(galCtx.RefImages) > 0 {
 			body.Refs = append(body.Refs, galCtx.RefImages...)
 		}
@@ -963,10 +969,10 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 			Text: it.Text, Model: rawModel, Mode: it.Mode, Redraw: it.Redraw, Extra: it.Extra,
 		}
 		// The user's own published resources resolve to their local copy (#170).
-		in.Style = s.resolveOwnCode(r.Context(), "style", in.Style)
-		in.Style2 = s.resolveOwnCode(r.Context(), "style", in.Style2)
-		in.Layout = s.resolveOwnCode(r.Context(), "layout", in.Layout)
-		if s.isLogoLayout(r.Context(), in.Layout) {
+		in.Style = s.resolveOwnCode(ctx, "style", in.Style)
+		in.Style2 = s.resolveOwnCode(ctx, "style", in.Style2)
+		in.Layout = s.resolveOwnCode(ctx, "layout", in.Layout)
+		if s.isLogoLayout(ctx, in.Layout) {
 			in.Mode = "pure-image"
 			it.Mode = "pure-image"
 		}
@@ -985,7 +991,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 			if chk.id == "" {
 				continue
 			}
-			if prot, meta := s.inspectProtectedResource(r.Context(), chk.kind, chk.id); prot {
+			if prot, meta := s.inspectProtectedResource(ctx, chk.kind, chk.id); prot {
 				usesProtectedResource = true
 				scopeLabel := "社区受保护"
 				scopeShort := "社区"
@@ -1008,10 +1014,10 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 					// takes effect immediately instead of being blocked by a stale cache (#207).
 					if !refreshedLockedOnce {
 						refreshedLockedOnce = true
-						if _, freshMeta := s.inspectProtectedResourceFresh(r.Context(), chk.kind, chk.id); freshMeta.Known {
+						if _, freshMeta := s.inspectProtectedResourceFresh(ctx, chk.kind, chk.id); freshMeta.Known {
 							meta = freshMeta
 						}
-					} else if _, cachedFresh := s.inspectProtectedResource(r.Context(), chk.kind, chk.id); cachedFresh.Known {
+					} else if _, cachedFresh := s.inspectProtectedResource(ctx, chk.kind, chk.id); cachedFresh.Known {
 						meta = cachedFresh
 					}
 				}
@@ -1130,7 +1136,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 	effResolution := firstStr(body.Resolution, "1k")
 	effQuality := firstStr(body.Quality, "standard")
 	if isSite {
-		siteSpecID, effResolution, effQuality = s.resolveSiteSpec(r.Context(), rawModel, body.Resolution, body.Quality)
+		siteSpecID, effResolution, effQuality = s.resolveSiteSpec(ctx, rawModel, body.Resolution, body.Quality)
 		qItems := make([]map[string]any, 0, len(body.Items))
 		for i := range body.Items {
 			qi := map[string]any{
@@ -1145,7 +1151,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 			}
 			qItems = append(qItems, qi)
 		}
-		rawQ, err := s.Site.Quote(r.Context(), qItems)
+		rawQ, err := s.Site.Quote(ctx, qItems)
 		if err != nil {
 			return nil, err
 		}
@@ -1165,7 +1171,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 			freeCap = *q.FreeMaxConcurrent
 		}
 		if estCents > 0 && q.Affordable != nil && !*q.Affordable {
-			free1k, hasBonus, known := jobs.ProbeSiteEconomy1k(r.Context(), s.Site)
+			free1k, hasBonus, known := jobs.ProbeSiteEconomy1k(ctx, s.Site)
 			msg := jobs.FormatInsufficientCashError(effResolution, estCents, q.BalanceCents, free1k, known, hasBonus, q.FreeDailyCapReached)
 			return nil, &apiError{
 				Status: 402,
@@ -1197,7 +1203,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 		// together; later items get no quote and are quoted one by one when
 		// they run, so they queue behind the in-flight free images.
 		if freeCap > 0 && freeCnt > freeCap && len(qItems) > freeCap {
-			rawQ, err := s.Site.Quote(r.Context(), qItems[:freeCap])
+			rawQ, err := s.Site.Quote(ctx, qItems[:freeCap])
 			if err != nil {
 				return nil, err
 			}
@@ -2215,6 +2221,10 @@ func (s *Server) canvasCopy(w http.ResponseWriter, r *http.Request) (any, error)
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
+	return s.executeCanvasCopy(r.Context(), req)
+}
+
+func (s *Server) executeCanvasCopy(ctx context.Context, req canvasCopyRequest) (map[string]any, error) {
 	platform := normalizeCanvasCopyPlatform(req.Platform)
 	platName, platRule := canvasCopyPlatformPrompt(platform)
 	tone := strings.TrimSpace(req.Tone)
@@ -2294,7 +2304,7 @@ func (s *Server) canvasCopy(w http.ResponseWriter, r *http.Request) (any, error)
 		}
 	}
 
-	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(req.ModelRef),
 		Scene:      "canvas",
 		Capability: "text",

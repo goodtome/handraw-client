@@ -97,6 +97,7 @@ type Server struct {
 	syncResMu sync.Mutex
 	autoShare *autoShareManager
 	packImg   *packImageFetcher
+	XHSBatch  *XHSBatchRunner
 	addr      string
 }
 
@@ -126,6 +127,7 @@ func New(version string) *Server {
 	s.Galleries.OnChange = func() {
 		s.Emit("galleries", map[string]any{"updated": true})
 	}
+	s.XHSBatch = newXHSBatchRunner(s)
 	return s
 }
 
@@ -179,6 +181,10 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 		}
 	}
 	s.addr = "http://" + ln.Addr().String()
+	if s.XHSBatch != nil {
+		s.XHSBatch.SetParentContext(ctx)
+		s.XHSBatch.RecoverOnStartup()
+	}
 	if s.DSH != nil {
 		s.DSH.SetHostEndpoint(s.addr, s.Token)
 	}

@@ -21,6 +21,60 @@ type workflowTemplate struct {
 func builtinTemplates() []workflowTemplate {
 	return []workflowTemplate{
 		{
+			ID:   "tpl_xhs_batch_factory",
+			Name: "小红书批量内容工厂（身份 → 选题 → 轮询图文）",
+			Desc: "设定博主身份 → AI 批量出选题并支持 .txt 导入导出 → 按单风格/风格池/AI 推荐逐篇自动出图+配文+生成独立笔记草稿，支持首篇试跑与断点续跑",
+			Nodes: []any{
+				map[string]any{
+					"id": "persona1", "type": "persona", "title": "博主身份", "x": 36, "y": 36,
+					"presetId": "preset_fashion",
+					"name":     "穿搭博主 · 显瘦通勤与胶囊衣橱",
+					"niche":    "穿搭博主（普通身材修饰、一衣多穿、季节通勤胶囊衣橱）",
+					"audience": "22-35 岁职场女性、梨形/小个子身材、追求高质感与省心搭配的通勤族",
+					"tone":     "干货种草",
+					"pillars":  "身材扬长避短公式、平价高质感单品对比、早八 5 分钟出门搭配、季节叠穿法则",
+					"taboos":   "不制造身材焦虑，不空喊大牌，强调版型/颜色/比例等可复刻细节",
+				},
+				map[string]any{
+					"id": "topics1", "type": "topics", "title": "批量选题清单", "x": 390, "y": 36,
+					"defaultImageCount": 6,
+					"generateCount":     6,
+					"direction":         "",
+					"items": []any{
+						map[string]any{"id": "tp_demo_1", "topic": "梨形身材秋冬大衣避坑指南：3招显瘦10斤", "angle": "用前后对比与版型细节一眼看懂", "imageCount": 6, "enabled": true, "status": "pending"},
+						map[string]any{"id": "tp_demo_2", "topic": "158小个子通勤羽绒服不臃肿叠穿公式", "angle": "腰线比例与配色层次拆解", "imageCount": 5, "enabled": true, "status": "pending"},
+						map[string]any{"id": "tp_demo_3", "topic": "早八5分钟出门的极简黑白灰胶囊衣橱", "angle": "5件基础单品搭出一周不重样", "imageCount": 6, "enabled": true, "status": "pending"},
+					},
+				},
+				map[string]any{
+					"id": "params1", "type": "parameters", "mode": "cartesian", "x": 36, "y": 390,
+					"fieldOrder": []string{"style1", "layout", "ratio", "mode"},
+					"fields": map[string]any{
+						"style1": []string{"FA-001"},
+						"layout": []string{"SC-008"},
+						"ratio":  []string{"3:4"},
+						"mode":   []string{"graphic-text"},
+					},
+				},
+				map[string]any{
+					"id": "batch1", "type": "batch_runner", "title": "轮询出图 + 文案工厂", "x": 790, "y": 140,
+					"gateMode":      "canary",
+					"styleStrategy": "single",
+					"stylePool":     []string{"FA-001", "FA-002", "FA-013"},
+					"onError":       "pause",
+					"resolution":    "1k",
+					"platform":      "xiaohongshu",
+					"tone":          "干货种草",
+				},
+			},
+			Edges: []any{
+				map[string]any{"id": "e_b1", "from": "persona1", "to": "topics1"},
+				map[string]any{"id": "e_b2", "from": "persona1", "to": "batch1"},
+				map[string]any{"id": "e_b3", "from": "topics1", "to": "batch1"},
+				map[string]any{"id": "e_b4", "from": "params1", "to": "batch1"},
+			},
+		},
+		{
 			ID:   "tpl_xhs_full",
 			Name: "小红书图文爆款（配图 + 文案同步出）",
 			Desc: "1 套 6 页分镜主题同时输出 6 张 3:4 小红书配图 + 爆款标题、分段正文与热门 #标签",

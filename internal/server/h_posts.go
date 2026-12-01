@@ -29,6 +29,8 @@ type postImageRef struct {
 type postSource struct {
 	CanvasID string `json:"canvasId,omitempty"`
 	NodeID   string `json:"nodeId,omitempty"`
+	BatchID  string `json:"batchId,omitempty"`
+	TopicID  string `json:"topicId,omitempty"`
 }
 
 type postData struct {
@@ -309,6 +311,8 @@ type postAssembleRequest struct {
 	PostID   string         `json:"postId"`
 	CanvasID string         `json:"canvasId"`
 	NodeID   string         `json:"nodeId"`
+	BatchID  string         `json:"batchId,omitempty"`
+	TopicID  string         `json:"topicId,omitempty"`
 	Platform string         `json:"platform"`
 	Images   []postImageRef `json:"images"`
 	Copy     *struct {
@@ -336,13 +340,25 @@ func (s *Server) assemblePost(req postAssembleRequest) (postView, bool, error) {
 			return postView{}, false, err
 		}
 	}
-	if !found && req.CanvasID != "" && req.NodeID != "" {
+	if !found && req.BatchID != "" && req.TopicID != "" {
+		if docs, err := s.DB.ListDocs(postKind, false); err == nil {
+			for _, d := range docs {
+				var pd postData
+				if json.Unmarshal(d.Data, &pd) == nil && pd.Source.BatchID == req.BatchID && pd.Source.TopicID == req.TopicID {
+					normalizePostData(&pd)
+					doc, p, found = d, pd, true
+					break
+				}
+			}
+		}
+	}
+	if !found && req.BatchID == "" && req.CanvasID != "" && req.NodeID != "" {
 		// The canvas may not have been saved after the first assemble, so the
 		// node lost its postId; reuse the draft owned by the same canvas node.
 		if docs, err := s.DB.ListDocs(postKind, false); err == nil {
 			for _, d := range docs {
 				var pd postData
-				if json.Unmarshal(d.Data, &pd) == nil && pd.Source.CanvasID == req.CanvasID && pd.Source.NodeID == req.NodeID {
+				if json.Unmarshal(d.Data, &pd) == nil && pd.Source.CanvasID == req.CanvasID && pd.Source.NodeID == req.NodeID && pd.Source.BatchID == "" {
 					normalizePostData(&pd)
 					doc, p, found = d, pd, true
 					break
@@ -354,7 +370,7 @@ func (s *Server) assemblePost(req postAssembleRequest) (postView, bool, error) {
 		doc = store.Doc{ID: "post_" + newShortID()}
 		p = postData{Status: "draft"}
 	}
-	p.Source = postSource{CanvasID: req.CanvasID, NodeID: req.NodeID}
+	p.Source = postSource{CanvasID: req.CanvasID, NodeID: req.NodeID, BatchID: req.BatchID, TopicID: req.TopicID}
 	if req.Platform != "" {
 		p.Platform = req.Platform
 	}

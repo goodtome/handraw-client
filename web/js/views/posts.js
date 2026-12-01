@@ -114,6 +114,7 @@ function postCard(p, onOpen) {
       p.tags?.length ? el("div", { class: "post-card-tags" }, tagLine(p.tags.slice(0, 3))) : null,
       el("div", { class: "row post-card-meta" },
         el("span", { class: "badge" + (p.status === "exported" ? " badge-ok" : "") }, p.status === "exported" ? "已导出" : "草稿"),
+        p.source?.batchId ? el("span", { class: "badge badge-accent" }, "批量工厂") : null,
         el("span", { class: "muted" }, `${PLATFORM_LABEL[p.platform] || "小红书"} · ${(p.resolvedImages || []).length} 图 · ${relTime(p.updatedAt)}`)
       )
     )

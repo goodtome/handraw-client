@@ -2,6 +2,11 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.27 (2026-12-01)
+
+### Improvements
+- **Faster automatic update checks (#253)**: shortened the startup first-check delay from `30s–180s` to `3s–8s`, shortened the persistent restart check cooldown from `6h` to `5m` (aligned with the 5-minute CDN cache on `latest.json`), and shortened background polling from `6–8h` to `30–40m` while preserving `ETag/304` conditional requests and download spread-window smoothing.
+
 ## v0.6.26 (2026-12-01)
 
 ### Fixes

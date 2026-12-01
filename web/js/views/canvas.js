@@ -282,10 +282,23 @@ function blankGraph(catalog) {
   };
 }
 
+function dedupeGraphEdges(edges) {
+  const seen = new Set();
+  const out = [];
+  for (const e of edges || []) {
+    if (!e || !e.from || !e.to || e.from === e.to) continue;
+    const key = `${e.from}->${e.to}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(e);
+  }
+  return out;
+}
+
 // Convert legacy v1 canvas nodes (themes/styles/recipe/generate/export) into parameter-canvas v2 nodes cleanly
 function normalizeGraphData(raw, catalog, recipes) {
   const nodes = Array.isArray(raw?.nodes) ? cloneData(raw.nodes) : [];
-  const edges = Array.isArray(raw?.edges) ? cloneData(raw.edges) : [];
+  const edges = dedupeGraphEdges(Array.isArray(raw?.edges) ? cloneData(raw.edges) : []);
   const hasV2 = nodes.some((n) => ["parameters", "parameter", "reference", "combine", "output", "copy", "post"].includes(n.type));
   if (hasV2 || !nodes.length) {
     const cleanNodes = (nodes.length ? nodes : blankGraph(catalog).nodes).map((n) => {
@@ -550,7 +563,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   function upstreamSources(nodeId, visited = new Set()) {
     if (visited.has(nodeId)) return [];
     visited.add(nodeId);
-    const inEdges = state.graph.edges.filter((e) => e.to === nodeId);
+    const inEdges = dedupeGraphEdges(state.graph.edges.filter((e) => e.to === nodeId));
     const list = [];
     for (const edge of inEdges) {
       const src = state.graph.nodes.find((n) => n.id === edge.from);
@@ -2832,17 +2845,19 @@ export async function renderCanvas(host, ctx, params = {}) {
               return;
             }
             state.graph = ensurePostNode(normalizeGraphData({ nodes, edges }, catalog, recipes));
+            const firstOutAfterBuild = state.graph.nodes.find((n) => n.type === "output");
+            const builtExp = firstOutAfterBuild ? expandOutputNode(firstOutAfterBuild) : { items: [], count: 0 };
             if (isPlaceholderCanvasTitle(state.name)) {
-              const firstOut = state.graph.nodes.find((n) => n.type === "output");
-              const expItems = firstOut ? (expandOutputNode(firstOut).items || []) : [];
               const autoTitle = cleanCanvasTitleCandidate(res.title || res.raw?.title || "", 24)
-                || deriveCanvasRunTitle("", expItems, [], text);
+                || deriveCanvasRunTitle("", builtExp.items || [], [], text);
               if (autoTitle) state.name = autoTitle;
             }
             state.activePanel = "";
             recordEdit(true);
             setTimeout(fitView, 25);
-            toast("已自动搭建画布流程，可直接点击「▶ 运行生成」");
+            toast(builtExp.count > 0
+              ? `已自动搭建画布流程（预计输出 ${builtExp.count} 张），可直接点击「▶ 运行生成」`
+              : "已自动搭建画布流程，可直接点击「▶ 运行生成」");
           } catch (e) {
             toast(e.message || "AI 搭建失败");
           } finally {
@@ -3356,11 +3371,67 @@ export async function renderCanvas(host, ctx, params = {}) {
     await runItems(exp.items, confirmed, outNode);
   }
 
-  async function runItems(items, confirmed, outNode = null) {
+  function dedupeCanvasGenerateItems(items) {
+    const seen = new Set();
+    const unique = [];
+    for (const it of items || []) {
+      const sig = JSON.stringify([
+        String(it?.theme || "").trim(),
+        String(it?.text || "").trim(),
+        String(it?.style || "").trim(),
+        String(it?.style2 || "").trim(),
+        String(it?.layout || "").trim(),
+        String(it?.color || "").trim(),
+        String(it?.tone || "").trim(),
+        String(it?.mood || "").trim(),
+        String(it?.ratio || "").trim(),
+        String(it?.mode || "").trim(),
+        String(it?.extra || "").trim(),
+        Array.isArray(it?.refs) ? it.refs : [],
+      ]);
+      if (!seen.has(sig)) {
+        seen.add(sig);
+        unique.push(it);
+      }
+    }
+    return unique;
+  }
+
+  async function runItems(items, confirmed, outNode = null, batchConfirmed = false) {
     if (!items.length) return;
     const targetOut = outNode || primaryOutputNode();
     const effModel = targetOut?.modelRef || state.modelRef;
     const effRes = RESOLUTIONS.includes(targetOut?.resolution) ? targetOut.resolution : "1k";
+    if (!confirmed && !batchConfirmed) {
+      const uniqueItems = dedupeCanvasGenerateItems(items);
+      const dupCount = items.length - uniqueItems.length;
+      if (dupCount > 0 && (items.length >= 8 || dupCount >= 4)) {
+        showModal(
+          "检测到重复出图组合",
+          el("div", { class: "col", style: { gap: "8px" } },
+            el("p", { style: { margin: 0 } }, `本次预计生成 ${items.length} 张图片，但其中有 ${dupCount} 张与其它组合完全重复（去重后仅 ${uniqueItems.length} 张）。`),
+            el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "常见原因是多组参数处于「笛卡尔乘积」模式，或出图节点的「每组重复」大于 1。建议先去重再生成。")
+          ),
+          [
+            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", { type: "button", class: "btn", onClick: () => { closeModal(); runItems(items, false, targetOut, true); } }, `仍生成全部 ${items.length} 张`),
+            el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); runItems(uniqueItems, false, targetOut, true); } }, `去重后生成 ${uniqueItems.length} 张`),
+          ]
+        );
+        return;
+      }
+      if (items.length >= 16) {
+        showModal(
+          "大批量出图确认",
+          el("p", { style: { margin: 0 } }, `本次预计批量生成 ${items.length} 张图片（${effRes.toUpperCase()}）。如果预期张数没这么多，请取消后将多参数卡切换为「按顺序一一配对」。`),
+          [
+            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); runItems(items, false, targetOut, true); } }, `确认生成 ${items.length} 张`),
+          ]
+        );
+        return;
+      }
+    }
     if (String(effModel || "").startsWith("site:")) {
       const lockedAssets = findLockedPaidAssets(items, catalog.styles, catalog.layouts);
       if (lockedAssets.length > 0) {
@@ -3371,7 +3442,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           actionLabel: "继续生成",
           onUnlocked: () => {
             renderWorkspace();
-            runItems(items, confirmed, targetOut);
+            runItems(items, confirmed, targetOut, true);
           },
         });
         return;
@@ -3395,7 +3466,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (res.needConfirm) {
         showModal("画布组合费用确认", el("p", null, `本次将批量生成 ${res.count} 张图片（${effRes.toUpperCase()}），预计 ${money(res.totalCents)}。确认执行？`), [
           el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-          el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); runItems(items, true, targetOut); } }, "确认生成"),
+          el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); runItems(items, true, targetOut, true); } }, "确认生成"),
         ]);
         return;
       }

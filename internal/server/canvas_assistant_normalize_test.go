@@ -156,3 +156,131 @@ func TestCanvasAssistantLocalFallbackSingleImage(t *testing.T) {
 		t.Fatalf("expected single prompt in local fallback for single-image request, got %#v", prompts)
 	}
 }
+
+func TestNormalizeCanvasAssistant6ImagesParallelPromptAndTextSwitchesToZip(t *testing.T) {
+	// Repro #251 Case A: user asks for 6 Xiaohongshu images; LLM returns 6 prompts + 6 texts
+	// with mode="cartesian", which would otherwise explode to 6×6=36 images.
+	raw := map[string]any{
+		"title": "小红书手冲咖啡6张图",
+		"nodes": []any{
+			map[string]any{
+				"id":   "params",
+				"type": "parameters",
+				"mode": "cartesian",
+				"fields": map[string]any{
+					"prompt": []any{"图1 封面", "图2 磨豆", "图3 水温", "图4 闷蒸", "图5 注水", "图6 总结"},
+					"text":   []any{"封面标题", "磨豆粗细", "水温92℃", "闷蒸30秒", "分段注水", "一图收藏"},
+					"style1": []any{"FA-001", "FA-001", "FA-001", "FA-001", "FA-001", "FA-001"},
+					"layout": []any{"SC-008"},
+					"ratio":  []any{"3:4"},
+				},
+			},
+			map[string]any{
+				"id":     "output",
+				"type":   "output",
+				"mode":   "cartesian",
+				"repeat": 6, // LLM also mistakenly set repeat=6 -> would be 36*6!
+			},
+		},
+		"edges": []any{
+			map[string]any{"id": "e1", "from": "params", "to": "output"},
+			map[string]any{"id": "e2", "from": "params", "to": "output"}, // duplicate edge
+		},
+	}
+
+	got := normalizeCanvasAssistantResponse("帮我做小红书风格6张图", raw)
+	nodes := got["nodes"].([]any)
+	edges := got["edges"].([]any)
+	if len(edges) != 1 {
+		t.Fatalf("expected duplicate edge collapsed to 1, got %d", len(edges))
+	}
+	params := nodes[0].(map[string]any)
+	if params["mode"] != "zip" {
+		t.Fatalf("expected parameters mode switched to zip (6 images, not 36), got %#v", params["mode"])
+	}
+	fields := params["fields"].(map[string]any)
+	styles, _ := toNonEmptyStringSlice(fields["style1"])
+	if len(styles) != 1 || styles[0] != "FA-001" {
+		t.Fatalf("expected constant style1 array collapsed to 1, got %#v", fields["style1"])
+	}
+	out := nodes[1].(map[string]any)
+	if asIntCount(out["repeat"], 0) != 1 {
+		t.Fatalf("expected accidental output.repeat=6 reset to 1, got %#v", out["repeat"])
+	}
+}
+
+func TestNormalizeCanvasAssistant6ImagesSeparateParameterNodesSwitchesOutputToZip(t *testing.T) {
+	// Repro #251 Case B: two separate parameter nodes (6 prompts + 6 layouts) wired into output with cartesian.
+	raw := map[string]any{
+		"nodes": []any{
+			map[string]any{"id": "p1", "type": "parameter", "parameter": "prompt", "values": []any{"1", "2", "3", "4", "5", "6"}},
+			map[string]any{"id": "p2", "type": "parameter", "parameter": "layout", "values": []any{"SC-001", "SC-002", "SC-003", "SC-004", "SC-005", "SC-006"}},
+			map[string]any{"id": "out", "type": "output", "mode": "cartesian", "repeat": 1},
+		},
+		"edges": []any{
+			map[string]any{"id": "e1", "from": "p1", "to": "out"},
+			map[string]any{"id": "e2", "from": "p2", "to": "out"},
+		},
+	}
+
+	got := normalizeCanvasAssistantResponse("帮我做小红书风格6张图", raw)
+	out := got["nodes"].([]any)[2].(map[string]any)
+	if out["mode"] != "zip" {
+		t.Fatalf("expected output mode switched to zip for equal-length parallel parameter nodes, got %#v", out["mode"])
+	}
+}
+
+func TestNormalizeCanvasAssistantPreservesExplicitMatrixComparison(t *testing.T) {
+	// Legitimate matrix comparison ("对比 2 种画风 × 3 个主题") must stay cartesian (6 images).
+	raw := map[string]any{
+		"nodes": []any{
+			map[string]any{
+				"id":   "params",
+				"type": "parameters",
+				"mode": "cartesian",
+				"fields": map[string]any{
+					"prompt": []any{"咖啡馆", "书店", "公园"},
+					"style1": []any{"FA-001", "FB-002", "FA-001"},
+				},
+			},
+			map[string]any{"id": "out", "type": "output", "mode": "cartesian", "repeat": 1},
+		},
+		"edges": []any{
+			map[string]any{"id": "e1", "from": "params", "to": "out"},
+		},
+	}
+
+	got := normalizeCanvasAssistantResponse("帮我对比2种画风在3个场景下的效果", raw)
+	params := got["nodes"].([]any)[0].(map[string]any)
+	if params["mode"] != "cartesian" {
+		t.Fatalf("expected cartesian preserved for explicit matrix comparison, got %#v", params["mode"])
+	}
+	styles, _ := toNonEmptyStringSlice(params["fields"].(map[string]any)["style1"])
+	if len(styles) != 2 {
+		t.Fatalf("expected duplicate style1 deduped to 2 distinct styles, got %#v", styles)
+	}
+}
+
+func TestCanvasAssistantLocalFallbackHonorsExplicit6Images(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/assistant", map[string]any{
+		"prompt": "帮我做小红书风格6张图，主题是周末居家整理",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Source string           `json:"source"`
+		Nodes  []map[string]any `json:"nodes"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	fields, _ := resp.Nodes[0]["fields"].(map[string]any)
+	prompts, _ := toNonEmptyStringSlice(fields["prompt"])
+	if len(prompts) != 6 {
+		t.Fatalf("expected 6 prompts in local fallback for 6-image request, got %d (%#v)", len(prompts), prompts)
+	}
+}

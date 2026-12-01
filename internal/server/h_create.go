@@ -1984,11 +1984,15 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
     {"id":"e1","from":"params","to":"output"}
   ]
 }
-重要出图数量规则（必须严格遵守）：
-1. fields.prompt 是「图片清单数组」：数组里每 1 条元素都会生成 1 张独立图片（例如 3 条 = 输出 3 张图）。
+重要出图数量与配对规则（必须严格遵守，严禁产生多余重复图）：
+1. fields.prompt 是「图片清单数组」：数组里每 1 条元素都会生成 1 张独立图片（例如 6 张图 = prompt 放 6 条）。
 2. 严禁把同一张图的「画面主体 / 构图留白 / 配色光影」拆分成多条 prompt，且写 prompt（主题）时绝对不要把画风考虑进去（绝不为迎合画风而改变主题题材）！同一张图的全部主题描述必须保留在 1 条完整的 prompt 中。
 3. 单图优先：当用户说「做一张图 / 画1张 / 单张 / 一张海报」或只描述了一张完整画面、没有要求「多张 / 系列 / 套图 / 组图 / 多页图文 / 分段输出图片 / 多个版本 / 对比不同画风」时，fields.prompt 必须严格只有 1 条完整提示词，style1/layout/ratio/mode 也各只放 1 项，且 output.repeat = 1（总预计输出 = 1 张）。
-4. 多图/系列/分段拆图场景：当用户要求多张、套图、组图、多页图文（如小红书 4-6 页）、粘贴长笔记/多要点内容要求合理分段输出图片，或对比多种画风/比例时，由你根据原文逻辑与信息密度自主合理决定张数，并在 prompt（或对应参数维度）中放多项；且每条 prompt 都必须是独立完整的一张画面主题。
+4. 多图/系列/分段拆图场景（如小红书 4-6 张图）：
+   - 若只变化 prompt，保持 style1/layout/ratio/mode 各只放 1 项（不要把相同的 style1 重复放 6 份！），此时 6 条 prompt × 1 项画风 = 6 张图。
+   - 若同时为每张图分别指定了对应的 text（画面文字）或 layout（图型），必须把 parameters（或 combine/output）的 mode 设为 "zip"（按顺序一一配对），并确保多项数组长度完全一致（例如 6 条 prompt 配 6 条 text + mode:"zip" = 6 张图，绝不能用 "cartesian" 导致 6×6=36 张！）。
+   - 仅当用户明确要求「画风对比 / 比例横评 / 多维组合矩阵」时，才允许在多个维度放多项并使用 mode:"cartesian"。
+   - output.repeat 必须设为 1！绝不要把用户要的总张数（例如 6 张）填到 repeat 里（否则会变成 6×6=36 张重复图）。
 5. 节点精简：仅当用户提到小红书、发笔记、配图和文案一起出、写标题/正文/标签时，才添加 copy 节点与 post 节点；普通单图/纯出图只需 parameters + output（需要垫图/参考图时再加 reference）。
 
 节点类型支持：
@@ -2079,15 +2083,33 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 	lowPrompt := strings.ToLower(body.Prompt)
 	wantsCopy := strings.Contains(body.Prompt, "小红书") || strings.Contains(body.Prompt, "文案") || strings.Contains(body.Prompt, "种草") || strings.Contains(body.Prompt, "笔记") || strings.Contains(lowPrompt, "xhs")
 	if wantsCopy {
-		prompts := []string{
-			"封面：" + body.Prompt + "（视觉冲击主图）",
-			"痛点场景：" + body.Prompt + "常见问题拆解",
-			"核心干货 1：" + body.Prompt + "关键步骤演示",
-			"核心干货 2：" + body.Prompt + "实用技巧对比",
-			"收尾总结：" + body.Prompt + "一图速记清单",
-		}
+		var prompts []string
 		if wantsSingleCanvasImage(body.Prompt) {
 			prompts = []string{strings.TrimSpace(body.Prompt)}
+		} else {
+			wantN := requestedCanvasImageCount(body.Prompt)
+			if wantN < 2 {
+				wantN = 5
+			} else if wantN > 9 {
+				wantN = 9
+			}
+			templates := []string{
+				"封面：" + body.Prompt + "（视觉冲击主图）",
+				"痛点场景：" + body.Prompt + "常见问题拆解",
+				"核心干货 1：" + body.Prompt + "关键步骤演示",
+				"核心干货 2：" + body.Prompt + "实用技巧对比",
+				"核心干货 3：" + body.Prompt + "细节实操要点",
+				"避坑提醒：" + body.Prompt + "新手易错点总结",
+				"进阶延伸：" + body.Prompt + "高阶搭配建议",
+				"案例参考：" + body.Prompt + "真实场景示例",
+				"收尾总结：" + body.Prompt + "一图速记清单",
+			}
+			if wantN == 2 {
+				prompts = []string{templates[0], templates[len(templates)-1]}
+			} else {
+				prompts = append(prompts, templates[:wantN-1]...)
+				prompts = append(prompts, templates[len(templates)-1])
+			}
 		}
 		return map[string]any{
 			"source": "local",

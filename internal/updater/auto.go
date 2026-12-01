@@ -23,8 +23,17 @@ const (
 	// AutoModeOff disables automatic background update checks.
 	AutoModeOff = "off"
 
-	// DefaultCheckCooldown prevents repeated network checks across rapid restarts.
-	DefaultCheckCooldown = 6 * time.Hour
+	// DefaultCheckCooldown prevents repeated network checks across rapid restarts,
+	// aligned with the 5-minute Cloudflare CDN cache on latest.json (#253).
+	DefaultCheckCooldown = 5 * time.Minute
+	// DefaultPollInterval controls how frequently the running client checks for
+	// new releases via lightweight ETag/304 metadata requests (#253).
+	DefaultPollInterval = 30 * time.Minute
+	// DefaultPollJitter spreads periodic metadata checks across a small window.
+	DefaultPollJitter = 10 * time.Minute
+	// DefaultStartupDelayMin / Max trigger the first check promptly after launch (#253).
+	DefaultStartupDelayMin = 3 * time.Second
+	DefaultStartupDelayMax = 8 * time.Second
 	// DefaultSpreadHours smooths automatic background downloads across 2 hours
 	// after release publication to avoid thundering-herd spikes on mirrors (#182).
 	DefaultSpreadHours = 2.0
@@ -386,23 +395,41 @@ func (u *Updater) recordAutoDownloadFailure(ver string) {
 	})
 }
 
-// AutoLoop runs the jittered background check & silent download loop until ctx ends (#182).
+// AutoLoop runs the jittered background check & silent download loop until ctx ends (#182, #253).
 func (u *Updater) AutoLoop(ctx context.Context, baseInterval time.Duration) {
 	if baseInterval <= 0 {
-		baseInterval = DefaultCheckCooldown
+		baseInterval = DefaultPollInterval
+	}
+	jitterMax := DefaultPollJitter
+	if baseInterval/3 < jitterMax {
+		jitterMax = baseInterval / 3
 	}
 	minDelay := u.StartupDelayMin
 	maxDelay := u.StartupDelayMax
 	if minDelay <= 0 {
-		minDelay = 30 * time.Second
+		minDelay = DefaultStartupDelayMin
 	}
 	if maxDelay < minDelay {
-		maxDelay = 180 * time.Second
+		if minDelay <= DefaultStartupDelayMax {
+			maxDelay = DefaultStartupDelayMax
+		} else {
+			maxDelay = minDelay
+		}
 	}
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	initial := minDelay
 	if maxDelay > minDelay {
 		initial += time.Duration(rng.Int63n(int64(maxDelay - minDelay)))
+	}
+	nextInterval := func(wake time.Duration) time.Duration {
+		next := baseInterval
+		if jitterMax > 0 {
+			next += time.Duration(rng.Int63n(int64(jitterMax)))
+		}
+		if wake > 0 && wake < next {
+			next = wake
+		}
+		return next
 	}
 	timer := time.NewTimer(initial)
 	defer timer.Stop()
@@ -413,24 +440,16 @@ func (u *Updater) AutoLoop(ctx context.Context, baseInterval time.Duration) {
 			return
 		case <-timer.C:
 			wake := u.AutoStep(ctx)
-			next := baseInterval + time.Duration(rng.Int63n(int64(2*time.Hour)))
-			if wake > 0 && wake < next {
-				next = wake
-			}
-			timer.Reset(next)
+			timer.Reset(nextInterval(wake))
 		case <-u.nudgeCh:
 			wake := u.AutoStep(ctx)
-			next := baseInterval + time.Duration(rng.Int63n(int64(2*time.Hour)))
-			if wake > 0 && wake < next {
-				next = wake
-			}
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
 				default:
 				}
 			}
-			timer.Reset(next)
+			timer.Reset(nextInterval(wake))
 		}
 	}
 }

@@ -252,7 +252,7 @@ func bootBackend(ctx context.Context) (*server.Server, func(), error) {
 	}
 	upd.BucketKey = settings.EnsureTelemetryID
 	upd.LoadStaged()
-	go upd.AutoLoop(ctx, updater.DefaultCheckCooldown)
+	go upd.AutoLoop(ctx, updater.DefaultPollInterval)
 	crashPath := filepath.Join(appdir.Root(), "crash-last.log")
 	tel.ReportPreviousCrash(crashPath)
 	_ = telemetry.SetupCrashOutput(crashPath)

@@ -183,13 +183,13 @@ func TestAutoUpdateETag304CooldownMirrorsAndStagedRestore(t *testing.T) {
 		t.Fatalf("expected 1 metadata hit and 0 downloads while busy, got meta=%d mirror=%d", metadataHits.Load(), mirrorHits.Load())
 	}
 
-	// 2. Idle 5 minutes later (still inside 6h cooldown): CheckAuto must NOT hit
+	// 2. Idle 2 minutes later (still inside 5m cooldown): CheckAuto must NOT hit
 	//    network again, and AutoStep must silently download via CDN mirror!
-	now = now.Add(5 * time.Minute)
+	now = now.Add(2 * time.Minute)
 	busy = false
 	_ = u.AutoStep(context.Background())
 	if metadataHits.Load() != 1 {
-		t.Fatalf("expected 6h cooldown to prevent second metadata request, got %d hits", metadataHits.Load())
+		t.Fatalf("expected 5m cooldown to prevent second metadata request, got %d hits", metadataHits.Load())
 	}
 	if mirrorHits.Load() != 1 || originBinHits.Load() != 0 {
 		t.Fatalf("expected download from mirror (1) without touching origin (0), got mirror=%d origin=%d", mirrorHits.Load(), originBinHits.Load())
@@ -199,12 +199,21 @@ func TestAutoUpdateETag304CooldownMirrorsAndStagedRestore(t *testing.T) {
 		t.Fatalf("expected ready & autoApplyOnQuit after AutoStep, got %+v", st)
 	}
 
+	// 2b. Once the 5m cooldown expires, CheckAuto checks again using If-None-Match -> 304 (#253).
+	now = now.Add(5 * time.Minute)
+	if _, err := u.CheckAuto(context.Background()); err != nil {
+		t.Fatalf("CheckAuto after cooldown failed: %v", err)
+	}
+	if notModifiedHits.Load() != 1 {
+		t.Fatalf("expected 304 Not Modified on CheckAuto after cooldown expiry, got %d", notModifiedHits.Load())
+	}
+
 	// 3. Manual Check bypasses cooldown and sends If-None-Match -> 304 Not Modified!
 	if _, err := u.Check(context.Background()); err != nil {
 		t.Fatalf("manual Check failed: %v", err)
 	}
-	if notModifiedHits.Load() != 1 {
-		t.Fatalf("expected 304 Not Modified on second check with ETag, got %d", notModifiedHits.Load())
+	if notModifiedHits.Load() != 2 {
+		t.Fatalf("expected 304 Not Modified on manual Check with ETag, got %d", notModifiedHits.Load())
 	}
 	if !u.Status().Ready {
 		t.Fatalf("304 check must preserve already-staged Ready state")

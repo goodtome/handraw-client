@@ -674,6 +674,42 @@ async function start() {
     }
   }
 
+  // Daily check-in (#250). The website decides the reward and enforces all
+  // limits; the client only avoids sending the same request twice.
+  let checkinInFlight = false;
+  function buildCheckinRow(state) {
+    const monthText = state.monthLimit > 0 ? `本月 ${state.monthCount}/${state.monthLimit}` : "";
+    const capped = state.monthLimit > 0 && state.monthCount >= state.monthLimit;
+    const btn = el("button", {
+      type: "button",
+      class: "btn btn-sm" + (state.checkedInToday || capped ? "" : " btn-primary"),
+      disabled: state.checkedInToday || capped || checkinInFlight,
+      onClick: async () => {
+        if (checkinInFlight) return;
+        checkinInFlight = true;
+        btn.disabled = true;
+        btn.textContent = "签到中…";
+        try {
+          const res = await api("POST", "/api/account/checkin", {});
+          const bonus = Number(res?.bonus || 0);
+          toast(bonus > 0 ? `签到成功，社区积分 +${bonus}` : "已签到（本月签到奖励已达上限）");
+          btn.textContent = "今日已签到";
+        } catch (e) {
+          toast(e?.message || "签到失败，请稍后再试");
+          btn.disabled = false;
+          btn.textContent = `今日签到 +${state.units}`;
+        } finally {
+          checkinInFlight = false;
+          refreshTopbar();
+        }
+      },
+    }, state.checkedInToday ? "今日已签到" : (capped ? "本月已达上限" : `今日签到 +${state.units}`));
+    return el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+      el("span", { class: "muted" }, ["每日签到", monthText].filter(Boolean).join(" · ")),
+      btn
+    );
+  }
+
   function buildEconomyDetailsNode(eco, siteBase, onClose) {
     const wrap = el("div", { class: "col", style: { gap: "10px" } });
     if (eco.hasData) {
@@ -690,6 +726,7 @@ async function start() {
         )
       );
       wrap.appendChild(grid);
+      if (eco.checkin && !eco.offline) wrap.appendChild(buildCheckinRow(eco.checkin));
 
       if (eco.quotaTiers.length) {
         const qList = el("div", { class: "row", style: { gap: "6px" } },

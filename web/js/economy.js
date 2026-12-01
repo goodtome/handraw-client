@@ -80,6 +80,14 @@ export function parseEconomy(balRes) {
   const tier1k = quotaTiers.find((q) => q.resolution === "1K") || quotaTiers[0] || null;
   const totalFreeRemaining = quotaTiers.reduce((sum, q) => sum + q.remaining, 0);
   const specs = Array.isArray(rawEco?.specs) ? rawEco.specs : [];
+  // #250: null when the website predates check-in status (handraw-web#664).
+  const rawCheckin = rawEco?.checkin && typeof rawEco.checkin === "object" ? rawEco.checkin : null;
+  const checkin = rawCheckin ? {
+    checkedInToday: Boolean(rawCheckin.checkedInToday),
+    units: Math.max(0, Math.trunc(Number(rawCheckin.units) || 1)),
+    monthCount: Math.max(0, Math.trunc(Number(rawCheckin.monthCount) || 0)),
+    monthLimit: Math.max(0, Math.trunc(Number(rawCheckin.monthLimit) || 0)),
+  } : null;
 
   return {
     loggedIn: Boolean(balRes?.loggedIn),
@@ -101,6 +109,7 @@ export function parseEconomy(balRes) {
     tier1k,
     totalFreeRemaining,
     specs,
+    checkin,
   };
 }
 

@@ -638,6 +638,35 @@ func (s *Server) balance(w http.ResponseWriter, r *http.Request) (any, error) {
 	return map[string]any{"loggedIn": true, "economy": raw}, nil
 }
 
+// checkinMu keeps a double click from sending two check-in requests (#250).
+var checkinMu sync.Mutex
+
+// accountCheckin forwards the daily check-in to the website. The website
+// decides the reward and enforces once-a-day, the monthly cap and the
+// per-network limits (handraw-web#664); the client never retries on its own.
+func (s *Server) accountCheckin(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	if !checkinMu.TryLock() {
+		return nil, &apiError{Status: http.StatusConflict, Code: "checkin_in_progress", Msg: "正在签到，请稍候"}
+	}
+	defer checkinMu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	raw, err := s.Site.Send(ctx, http.MethodPost, "/api/wallet/checkin", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	s.Emit("balance", map[string]any{"refresh": true})
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out, nil
+}
+
 func hasNonEmptyJSONObject(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false

@@ -481,20 +481,25 @@ async function start() {
     }
   }
 
+  let topbarSeq = 0;
+  let lastUpdateEventAt = 0;
   async function refreshTopbar() {
+    const mySeq = ++topbarSeq;
+    const startedAt = Date.now();
     const [acc, bal, queue, upd] = await Promise.all([
       api("GET", "/api/account").catch(() => ({ loggedIn: false })),
       api("GET", "/api/account/balance").catch((e) => ({ loggedIn: false, error: e?.message || "" })),
       api("GET", "/api/queue").catch(() => ({ active: 0 })),
       api("GET", "/api/update").catch(() => ({})),
     ]);
+    // #249: overlapping refreshes resolve out of order; only the newest may paint.
+    if (mySeq !== topbarSeq) return;
 
     const accBtn = document.getElementById("btn-account");
     const ecoBtn = document.getElementById("btn-economy");
     const ecoPop = document.getElementById("economy-popover");
     const qBtn = document.getElementById("btn-queue");
     const qCnt = document.getElementById("queue-count");
-    const updBtn = document.getElementById("btn-update");
     const siteBase = acc.siteBase || "https://handraw-style.com";
 
     if (ecoBtn && ecoPop) {
@@ -513,8 +518,11 @@ async function start() {
       }
     }
 
-    if (accBtn) {
-      const name = acc.user?.displayName || acc.user?.username || acc.user?.name || "用户";
+    const name = acc.user?.displayName || acc.user?.username || acc.user?.name || "用户";
+    const accSig = JSON.stringify([Boolean(acc.loggedIn), name, acc.user?.avatarUrl || "", acc.siteBase || ""]);
+    // #249: rebuilding the avatar <img> on every refresh makes it flicker.
+    if (accBtn && accBtn.dataset.sig !== accSig) {
+      accBtn.dataset.sig = accSig;
       const label = acc.loggedIn ? `${name} · 账号设置` : "登录";
       accBtn.classList.toggle("account-avatar", Boolean(acc.loggedIn));
       accBtn.setAttribute("aria-label", label);
@@ -550,14 +558,24 @@ async function start() {
       qBtn.title = cnt > 0 ? `后台有 ${cnt} 张图正在绘制，点击查看队列` : "后台任务队列";
       qBtn.classList.toggle("hidden", cnt <= 0);
     }
-    latestUpdateStatus = upd || {};
+    // An update event newer than this refresh already painted fresher progress.
+    if (startedAt >= lastUpdateEventAt) renderTopbarUpdate(upd);
+  }
+
+  // Paints only the topbar update button. Update events carry the full status,
+  // so download progress repaints this button alone instead of the topbar (#249).
+  function renderTopbarUpdate(upd) {
+    upd = upd || {};
+    const updBtn = document.getElementById("btn-update");
+    latestUpdateStatus = upd;
     if (updBtn && !updatingNow && !updateFeedbackHold) {
       const hasUpd = Boolean(upd.available || upd.ready || upd.resourceNew || upd.downloading);
       updBtn.classList.toggle("hidden", !hasUpd);
       updBtn.classList.toggle("btn-update-ready", Boolean(upd.ready));
       if (upd.downloading) {
         const pct = Math.max(0, Math.min(100, Number(upd.progress || 0)));
-        const label = upd.autoMode === "auto"
+        // Same label rule as the settings page: a missing mode means auto.
+        const label = (upd.autoMode || "auto") === "auto"
           ? (pct > 0 ? `后台下载 ${pct}%` : "后台下载更新…")
           : (pct > 0 ? `下载中 ${pct}%` : "下载更新中…");
         setTopbarUpdateBtn("busy", label, pct, `正在后台下载并校验新版 ${upd.latest || ""}`.trim());
@@ -866,7 +884,11 @@ async function start() {
       setTopbarUpdateBtn("busy", total > 0 ? `资源 ${done}/${total}` : "更新资源中…", pct, "正在增量更新本地资源包");
       return;
     }
-    if (msg.type === "account" || msg.type === "balance" || msg.type === "job" || msg.type === "run" || msg.type === "update") {
+    if (msg.type === "update" && msg.data && typeof msg.data === "object") {
+      // #249: progress ticks repaint only the update button.
+      lastUpdateEventAt = Date.now();
+      renderTopbarUpdate(msg.data);
+    } else if (msg.type === "account" || msg.type === "balance" || msg.type === "job" || msg.type === "run" || msg.type === "update") {
       refreshTopbar();
     }
     if (msg.type === "plugins") {

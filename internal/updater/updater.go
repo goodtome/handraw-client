@@ -537,12 +537,19 @@ func (u *Updater) Download(ctx context.Context) error {
 	}
 	tmpPath := staged + ".part"
 	_ = os.Remove(tmpPath)
+	lastPct := -1
 	gotHash, err := u.downloadToFileAny(ctx, assetURLs(a), tmpPath, maxBinaryBytes, func(n int64) {
 		if a.Size > 0 {
 			pct := int(n * 100 / a.Size)
 			if pct > 100 {
 				pct = 100
 			}
+			// #249: the callback runs per chunk; notify only when the visible
+			// percentage changes, or the UI gets hundreds of events a second.
+			if pct == lastPct {
+				return
+			}
+			lastPct = pct
 			u.set(func(s *Status) { s.Progress = pct })
 		}
 	})

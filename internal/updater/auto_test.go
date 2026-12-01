@@ -427,3 +427,74 @@ func TestAssetURLsPrioritizesDomesticMirrorsBeforeGitHub(t *testing.T) {
 		t.Fatalf("expected Gitee -> handraw-style.com -> GitHub order, got %v", got)
 	}
 }
+
+// #249: progress is reported per chunk; notifications must only fire when the
+// integer percentage changes, or the UI is flooded with update events.
+func TestDownloadProgressNotifiesOnlyOnPercentChange(t *testing.T) {
+	curAsset := assetName()
+	if curAsset == "" {
+		t.Skip("self-update binary assets are only published for windows/darwin (#180)")
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPub := PublicKey
+	PublicKey = base64.StdEncoding.EncodeToString(pub)
+	t.Cleanup(func() { PublicKey = origPub })
+
+	payload := make([]byte, 4<<20)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	sum := sha256.Sum256(payload)
+	sumsText := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), curAsset)
+	sig := ed25519.Sign(priv, append([]byte("handraw release 0.6.12\n"), []byte(sumsText)...))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + curAsset:
+			fl, _ := w.(http.Flusher)
+			for off := 0; off < len(payload); off += 4096 {
+				_, _ = w.Write(payload[off : off+4096])
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsText))
+		case "/SHA256SUMS.sig":
+			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString(sig)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := New("v0.6.9", t.TempDir())
+	u.Mode = func() string { return AutoModeAuto }
+	u.mu.Lock()
+	u.release = &Release{
+		Tag: "v0.6.12",
+		Assets: []Asset{
+			{Name: curAsset, URL: srv.URL + "/" + curAsset, Size: int64(len(payload))},
+			{Name: "SHA256SUMS", URL: srv.URL + "/SHA256SUMS"},
+			{Name: "SHA256SUMS.sig", URL: srv.URL + "/SHA256SUMS.sig"},
+		},
+	}
+	u.status.Latest = "0.6.12"
+	u.status.Available = true
+	u.mu.Unlock()
+
+	var events int
+	u.OnChange = func(Status) { events++ }
+	if err := u.Download(context.Background()); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if events > 110 {
+		t.Fatalf("expected at most ~101 progress notifications, got %d", events)
+	}
+	if st := u.Status(); !st.Ready {
+		t.Fatalf("expected Ready after download, got %+v", st)
+	}
+}

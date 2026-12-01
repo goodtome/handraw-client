@@ -386,6 +386,10 @@ body.is-resizing-sidebar iframe {
   opacity: 1;
   cursor: progress;
   border-color: var(--accent);
+  /* #249: "7%" → "17%" → "100%" must not change the width and shove neighbours. */
+  font-variant-numeric: tabular-nums;
+  min-width: 9.5em;
+  justify-content: center;
 }
 .btn-update-inline[data-state="busy"]::before {
   content: "";

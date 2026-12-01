@@ -984,6 +984,14 @@ async function start() {
       }
       return true;
     }
+    if (intent.action === "article") {
+      await go("article");
+      return true;
+    }
+    if (intent.action === "canvas") {
+      await go("canvas");
+      return true;
+    }
     if (intent.action === "asset" && intent.code) {
       const code = String(intent.code).trim().toUpperCase();
       let tab = "styles";

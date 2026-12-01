@@ -393,7 +393,7 @@ func (s *Server) tryExchangeDevice(ctx context.Context, deviceCode string) (bool
 // DeepLinkIntent represents a sanitized deep-link navigation target delivered
 // from external handraw:// links (Skill galleries, CLI hints, or Web pages).
 type DeepLinkIntent struct {
-	Action string `json:"action"` // "studio" | "asset"
+	Action string `json:"action"` // "studio" | "asset" | "article" | "canvas"
 	Style  string `json:"style,omitempty"`
 	Layout string `json:"layout,omitempty"`
 	Color  string `json:"color,omitempty"`
@@ -462,6 +462,16 @@ func parseDeepLink(rawURL string) (string, *DeepLinkIntent) {
 			Theme:  theme,
 		}
 		return "studio", intent
+	}
+	if host == "article" || (host == "" && firstSeg == "article") {
+		return "article", &DeepLinkIntent{
+			Action: "article",
+		}
+	}
+	if host == "canvas" || (host == "" && firstSeg == "canvas") {
+		return "canvas", &DeepLinkIntent{
+			Action: "canvas",
+		}
 	}
 	if host == "asset" || host == "style" || host == "layout" || (host == "" && (firstSeg == "asset" || firstSeg == "style" || firstSeg == "layout")) {
 		rawCode := q.Get("code")

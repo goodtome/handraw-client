@@ -73,6 +73,10 @@ func TestHandleDeepLinkAssetAndSanitization(t *testing.T) {
 		{"handraw://asset?code=%3Cscript%3Ealert(1)%3C/script%3E", "", ""},
 		{"https://evil.example/studio?style=FA-001", "", ""},
 		{"handraw://auth?ok=1", "auth", ""},
+		{"handraw://article", "article", ""},
+		{"handraw:///article?utm_source=web_studio", "article", ""},
+		{"handraw://canvas", "canvas", ""},
+		{"handraw:///canvas?utm_source=web_studio", "canvas", ""},
 	}
 	for _, tc := range tests {
 		kind, intent := parseDeepLink(tc.raw)

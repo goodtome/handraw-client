@@ -435,6 +435,16 @@ function ensurePostNode(graph) {
   return graph;
 }
 
+// In-memory canvas state for the current app session (#254):
+// - Fresh app launch starts on a blank new canvas (never auto-loading old saved docs).
+// - Switching tabs within the same running app preserves the active canvas
+//   (including newly created blank canvases, unsaved edits, or an opened saved doc).
+let sessionCanvasState = null;
+
+export function _resetCanvasSessionForTest() {
+  sessionCanvasState = null;
+}
+
 export async function renderCanvas(host, ctx, params = {}) {
   host = studioMount(host);
 
@@ -469,36 +479,71 @@ export async function renderCanvas(host, ctx, params = {}) {
   const runsById = new Map();
   initialRuns.forEach((r) => { if (r?.id) runsById.set(r.id, r); });
 
-  const state = {
-    docId: params.docId || docs[0]?.id || "",
-    name: docs[0]?.name || "未命名画布",
-    nameManual: Boolean(docs[0]?.name && !isPlaceholderCanvasTitle(docs[0].name)),
-    autoTitlePromptSig: "",
-    modelRef: modRes.defaultModel || "site:gpt-image-2.6",
-    view: "free", // free | guided
-    panX: 0,
-    panY: 0,
-    scale: 1,
-    selectedId: "",
-    selectedEdgeId: "",
-    connectFrom: "",
-    dirty: false,
-    activePanel: (!params.docId && !docs.length) ? "assistant" : "", // "" | "assistant" | "preview" | "history"
-    assistantPrompt: "",
-    assistantModelRef: modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
-    assistantBusy: false,
-    copyRunningIds: new Set(),
-    outputNodeId: "",
-    selectedOrdinals: new Set(),
-    activeFieldTabs: new Map(),
-    graph: blankGraph(catalog),
-    activeRun: initialRuns[0] || null,
-    recentRuns: initialRuns,
-    runsById,
-    undoStack: [],
-    redoStack: [],
-  };
-  let lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+  const requestedDocId = String(params.docId || "").trim();
+  let state;
+  let shouldFetchRequestedDoc = false;
+
+  if (sessionCanvasState && (!requestedDocId || sessionCanvasState.docId === requestedDocId)) {
+    state = sessionCanvasState;
+    // Merge fresh run records fetched on re-entry while keeping any tracked runs.
+    if (!(state.runsById instanceof Map)) state.runsById = new Map();
+    initialRuns.forEach((r) => { if (r?.id) state.runsById.set(r.id, r); });
+    state.recentRuns = initialRuns;
+    if (state.activeRun?.id && state.runsById.has(state.activeRun.id)) {
+      state.activeRun = state.runsById.get(state.activeRun.id);
+    } else if (!state.activeRun) {
+      state.activeRun = initialRuns[0] || null;
+    }
+    // Reset transient drag/wiring flags on view remount.
+    state.connectFrom = "";
+    state.assistantBusy = false;
+    state.copyRunningIds = new Set();
+    if (!(state.selectedOrdinals instanceof Set)) state.selectedOrdinals = new Set();
+    if (!(state.activeFieldTabs instanceof Map)) state.activeFieldTabs = new Map();
+    if (!state.modelRef) state.modelRef = modRes.defaultModel || "site:gpt-image-2.6";
+    if (!state.assistantModelRef) state.assistantModelRef = modRes.sceneModels?.canvas || modRes.defaultTextModel || "";
+    // If the saved doc was deleted outside Canvas, keep the user's in-memory graph as unsaved.
+    if (state.docId && !docs.some((d) => d.id === state.docId)) {
+      state.docId = "";
+    }
+    if (!state.lastSnapshot) {
+      state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+    }
+  } else {
+    const freshGraph = blankGraph(catalog);
+    state = {
+      docId: requestedDocId,
+      name: "未命名画布",
+      nameManual: false,
+      autoTitlePromptSig: "",
+      modelRef: modRes.defaultModel || "site:gpt-image-2.6",
+      view: "free", // free | guided
+      panX: 0,
+      panY: 0,
+      scale: 1,
+      selectedId: "",
+      selectedEdgeId: "",
+      connectFrom: "",
+      dirty: false,
+      activePanel: requestedDocId ? "" : "assistant", // "" | "assistant" | "preview" | "history"
+      assistantPrompt: "",
+      assistantModelRef: modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
+      assistantBusy: false,
+      copyRunningIds: new Set(),
+      outputNodeId: "",
+      selectedOrdinals: new Set(),
+      activeFieldTabs: new Map(),
+      graph: freshGraph,
+      activeRun: initialRuns[0] || null,
+      recentRuns: initialRuns,
+      runsById,
+      undoStack: [],
+      redoStack: [],
+      lastSnapshot: JSON.stringify({ name: "未命名画布", graph: freshGraph }),
+    };
+    sessionCanvasState = state;
+    shouldFetchRequestedDoc = Boolean(requestedDocId);
+  }
 
   function upsertRun(runObj) {
     if (!runObj?.id) return;
@@ -522,26 +567,33 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (typeof d.scale === "number") state.scale = d.scale;
     if (d.view === "guided" && canGuide()) state.view = "guided";
     else state.view = "free";
+    state.selectedId = "";
+    state.selectedEdgeId = "";
+    state.connectFrom = "";
     state.dirty = false;
     state.undoStack = [];
     state.redoStack = [];
-    lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+    state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
   }
 
-  if (state.docId) {
+  if (shouldFetchRequestedDoc && state.docId) {
     try {
       const got = await api("GET", `/api/docs/canvas/${encodeURIComponent(state.docId)}`);
+      if (!host.isConnected) return;
       if (got.doc) loadDocObj(got.doc);
-    } catch {}
+      else state.docId = "";
+    } catch {
+      state.docId = "";
+    }
   }
 
   function recordEdit(reRender = false) {
     const snap = JSON.stringify({ name: state.name, graph: state.graph });
-    if (snap !== lastSnapshot) {
-      state.undoStack.push(lastSnapshot);
+    if (snap !== state.lastSnapshot) {
+      state.undoStack.push(state.lastSnapshot);
       if (state.undoStack.length > 40) state.undoStack.shift();
       state.redoStack = [];
-      lastSnapshot = snap;
+      state.lastSnapshot = snap;
       state.dirty = true;
     }
     updateStatusAndSummaries();
@@ -554,7 +606,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const prev = JSON.parse(state.undoStack.pop());
     state.name = prev.name;
     state.graph = prev.graph;
-    lastSnapshot = JSON.stringify(prev);
+    state.lastSnapshot = JSON.stringify(prev);
     state.dirty = true;
     renderWorkspace();
   }
@@ -565,7 +617,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const next = JSON.parse(state.redoStack.pop());
     state.name = next.name;
     state.graph = next.graph;
-    lastSnapshot = JSON.stringify(next);
+    state.lastSnapshot = JSON.stringify(next);
     state.dirty = true;
     renderWorkspace();
   }
@@ -2661,7 +2713,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (changed) {
       // Bookkeeping only: keep it out of undo history but mark the canvas dirty.
       state.dirty = true;
-      lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+      state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
       renderWorkspace();
     }
   }
@@ -3061,7 +3113,7 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function updateStatusAndSummaries() {
     if (document.activeElement !== titleIn) titleIn.value = state.name || "参数组合画布";
-    statusSpan.textContent = state.dirty ? "有未保存改动" : "已保存";
+    statusSpan.textContent = state.dirty ? "有未保存改动" : (state.docId ? "已保存" : "新画布");
     undoBtn.disabled = !state.undoStack.length;
     redoBtn.disabled = !state.redoStack.length;
     state.graph.nodes.filter((n) => n.type === "output").forEach((n) => {
@@ -3118,12 +3170,18 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.autoTitlePromptSig = "";
     state.graph = blankGraph(catalog);
     state.view = "free";
+    state.panX = 0;
+    state.panY = 0;
+    state.scale = 1;
+    state.selectedId = "";
+    state.selectedEdgeId = "";
+    state.connectFrom = "";
     state.activePanel = "assistant";
     state.assistantPrompt = "";
     state.dirty = false;
     state.undoStack = [];
     state.redoStack = [];
-    lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+    state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
     renderWorkspace();
     toast("已新建空白画布，可直接用右侧 AI 助手快速搭建");
   }
@@ -3271,7 +3329,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       });
       state.docId = res.doc.id;
       state.dirty = false;
-      lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+      state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
       docs = (await api("GET", "/api/docs/canvas").catch(() => ({ items: [] }))).items || [];
       updateStatusAndSummaries();
       toast("画布已保存到本地");

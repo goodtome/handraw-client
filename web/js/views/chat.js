@@ -1187,8 +1187,7 @@ export async function renderChat(root, ctx, params = {}) {
 
   function openLightbox(im, run) {
     const body = el("div", { class: "col", style: { alignItems: "center", gap: "8px" } },
-      el("img", { src: localImg(im.path), alt: run?.title || "", style: { maxWidth: "100%", maxHeight: "72vh", borderRadius: "8px" } }),
-      im.width ? el("div", { class: "muted mono", style: { fontSize: "12px" } }, `${im.width}×${im.height}`) : null
+      el("img", { src: localImg(im.path), alt: run?.title || "", style: { maxWidth: "100%", maxHeight: "72vh", borderRadius: "8px" } })
     );
     showModal(run?.title || "大图预览", body, [
       run?.id ? el("button", { type: "button", class: "btn", onClick: () => api("POST", `/api/works/${encodeURIComponent(run.id)}/reveal`).catch(() => {}) }, "在目录中打开") : null,

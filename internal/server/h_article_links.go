@@ -848,8 +848,7 @@ func (s *Server) fileVaultAsset(w http.ResponseWriter, r *http.Request) {
 	for _, c := range fastCandidates {
 		if abs, _, rErr := resolveVaultAnyFilePath(rootAbs, c); rErr == nil {
 			if st, sErr := os.Stat(abs); sErr == nil && !st.IsDir() {
-				setVaultAssetHeaders(w, abs)
-				http.ServeFile(w, r, abs)
+				serveVaultOrPreview(w, r, abs, st)
 				return
 			}
 		}
@@ -870,6 +869,15 @@ func (s *Server) fileVaultAsset(w http.ResponseWriter, r *http.Request) {
 	if sErr != nil || st.IsDir() {
 		http.NotFound(w, r)
 		return
+	}
+	serveVaultOrPreview(w, r, abs, st)
+}
+
+func serveVaultOrPreview(w http.ResponseWriter, r *http.Request, abs string, st os.FileInfo) {
+	if reqW := qint(r, "w", 0); reqW > 0 && !isActiveDocumentExt(abs) {
+		if serveLocalPreview(w, abs, st, reqW) {
+			return
+		}
 	}
 	setVaultAssetHeaders(w, abs)
 	http.ServeFile(w, r, abs)

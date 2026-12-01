@@ -2,6 +2,13 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.28 (2026-12-01)
+
+### Fixes
+- **Compressed-only image previews without originals or raw pixel dimensions (#256)**: clamped remote thumbnail widths (`allowedRemoteThumbWidths` / `galleryImg` / `remoteThumb`) to `<= 960`px WebP so gallery detail modals (`atlas.js`, `ref-picker.js`) never bypass edge-cached derivatives to load full-resolution originals; added disk-cached `<= 960`px JPEG preview resizing (`?w=`) on `/files/local` and `/files/vault-asset` while keeping local original files on disk intact for directory reveal/export/publish; removed `原图` / `查看原图` labels and raw pixel-dimension displays from preview modals and stages (`works.js`, `create.js`, `chat.js`, `article-asset-viewer.js`).
+- **Smoother topbar & WebView2 updates (#255)**: stopped topbar flicker, login/economy hide-show jitter, and stale WebView2 JS cache during updates.
+- **Fresh blank canvas on relaunch (#254)**: starts a fresh blank canvas on relaunch while preserving active canvas state across tab switches.
+
 ## v0.6.27 (2026-12-01)
 
 ### Improvements

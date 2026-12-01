@@ -1,9 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -238,5 +243,62 @@ func TestFilePackLazyFetchDedupsCapsConcurrencyAndRetries429(t *testing.T) {
 	wg.Wait()
 	if peak := maxInflight.Load(); peak > 4 {
 		t.Fatalf("expected peak upstream concurrency <= 4, got %d", peak)
+	}
+}
+
+func TestLocalPreviewAndRemoteWidthClamp(t *testing.T) {
+	srv, _ := setupTestServer(t, "https://handraw-style.com")
+	resolved, err := resolveRemoteMediaURL(srv, "https://handraw-style.com/generated/test.png?w=2560&original=1", 1280)
+	if err != nil {
+		t.Fatalf("resolveRemoteMediaURL: %v", err)
+	}
+	u, err := url.Parse(resolved)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	if got := u.Query().Get("w"); got != "960" {
+		t.Fatalf("expected remote width clamped to 960, got %q (%s)", got, resolved)
+	}
+	if u.Query().Get("original") != "" {
+		t.Fatalf("expected original param stripped, got %s", resolved)
+	}
+
+	packDir := t.TempDir()
+	srv.PackDir = packDir
+	srcPath := filepath.Join(packDir, "large.png")
+	srcImg := image.NewRGBA(image.Rect(0, 0, 1200, 1000))
+	for y := 0; y < 1000; y += 10 {
+		for x := 0; x < 1200; x += 10 {
+			srcImg.Set(x, y, color.RGBA{R: 180, G: 90, B: 60, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, srcImg); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	if err := os.WriteFile(srcPath, pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	h := srv.Handler()
+	reqURL := "/files/local?w=1280&p=" + url.QueryEscape(srcPath)
+	rr1 := doReq(t, h, srv.Token, http.MethodGet, reqURL, nil)
+	if rr1.Code != 200 {
+		t.Fatalf("GET /files/local?w=1280 expected 200, got %d %s", rr1.Code, rr1.Body.String())
+	}
+	if ct := rr1.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("expected compressed JPEG preview, got %q", ct)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(rr1.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("DecodeConfig: %v", err)
+	}
+	if cfg.Width != 960 || cfg.Height != 800 {
+		t.Fatalf("expected 1200x1000 resized to 960x800, got %dx%d", cfg.Width, cfg.Height)
+	}
+
+	rr2 := doReq(t, h, srv.Token, http.MethodGet, reqURL, nil)
+	if rr2.Code != 200 || rr2.Header().Get("X-Handraw-Cache") != "hit" {
+		t.Fatalf("expected second local preview cache hit, got code=%d cache=%q", rr2.Code, rr2.Header().Get("X-Handraw-Cache"))
 	}
 }

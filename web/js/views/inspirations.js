@@ -1696,7 +1696,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [])
     const slotValues = {};
     slots.forEach((s) => { if (s?.key) slotValues[s.key] = s.defaultValue || ""; });
 
-    const imgSrc = cur.imagePath ? localImg(cur.imagePath) : (cur.imageUrl ? remoteThumb(cur.imageUrl, 760) : "");
+    const imgSrc = cur.imagePath ? localImg(cur.imagePath, 760) : (cur.imageUrl ? remoteThumb(cur.imageUrl, 760) : "");
     const promptDisplay = el("div", { class: "insp-prompt-text" }, "");
     const updatePrompt = () => {
       const base = (showZh && cur.promptZh) ? cur.promptZh : (cur.prompt || cur.promptZh || "");
@@ -2610,7 +2610,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
 
     const inBatch = viewState.batchMode;
     const cards = currentPageItems.map((item) => {
-      const imgSrc = item.imagePath ? localImg(item.imagePath) : (item.imageUrl ? remoteThumb(item.imageUrl, 480) : "");
+      const imgSrc = item.imagePath ? localImg(item.imagePath, 480) : (item.imageUrl ? remoteThumb(item.imageUrl, 480) : "");
       const excerpt = (item.promptZh || item.prompt || "").replace(/\s+/g, " ").trim().slice(0, 88) || "暂无提示词";
       const elig = getShareEligibility(item);
       const selected = inBatch && viewState.selectedIds.has(item.id);

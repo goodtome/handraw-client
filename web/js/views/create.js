@@ -1638,10 +1638,9 @@ export async function renderCreate(root, ctx, params = {}) {
 
     // Stage action bar for completed image
     if (item.status === "done" && item.path) {
-      const dim = item.width && item.height ? `${item.width}×${item.height}` : "";
       stageBox.appendChild(el("div", { class: "sc-stage-actions" },
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => openLightbox(item) }, "🔍 查看原图"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => openLightbox(item) }, "🔍 放大预览"),
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -1677,8 +1676,7 @@ export async function renderCreate(root, ctx, params = {}) {
                 onClick: () => ctx.go("works", { openRun: item.runId }),
               }, "☁ 发布")
             : null
-        ),
-        dim ? el("span", { class: "muted mono", style: { fontSize: "11.5px" } }, dim) : null
+        )
       ));
       if (item.runId) {
         const ribbon = createAutoShareTargetRibbon(item.runId);
@@ -1877,7 +1875,7 @@ export async function renderCreate(root, ctx, params = {}) {
   function openLightbox(item) {
     const body = el("div", { class: "col", style: { alignItems: "center", gap: "8px" } },
       el("img", { src: localImg(item.path), alt: item.title || "", style: { maxWidth: "100%", maxHeight: "72vh", borderRadius: "8px" } }),
-      el("div", { class: "muted mono", style: { fontSize: "12px" } }, `${item.path}${item.width ? ` (${item.width}×${item.height})` : ""}`)
+      el("div", { class: "muted mono", style: { fontSize: "12px" } }, item.path)
     );
     showModal(item.title || "大图预览", body, [
       item.runId

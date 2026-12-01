@@ -22,7 +22,7 @@ const (
 	maxRemoteImgBytes = 15 << 20
 )
 
-var allowedRemoteThumbWidths = []int{48, 96, 160, 240, 320, 480, 640, 960, 1280}
+var allowedRemoteThumbWidths = []int{48, 96, 160, 240, 320, 480, 640, 960}
 
 func normalizeRemoteThumbWidth(raw string) int {
 	if strings.TrimSpace(raw) == "" {
@@ -100,9 +100,13 @@ func resolveRemoteMediaURL(s *Server, rawURL string, width int) (string, error) 
 		q := u.Query()
 		q.Del("original")
 		q.Del("download")
-		if q.Get("w") == "" {
-			q.Set("w", strconv.Itoa(width))
+		resolvedW := normalizeRemoteThumbWidth(strconv.Itoa(width))
+		if existingW := strings.TrimSpace(q.Get("w")); existingW != "" {
+			if parsedW := normalizeRemoteThumbWidth(existingW); parsedW > 0 && parsedW < resolvedW {
+				resolvedW = parsedW
+			}
 		}
+		q.Set("w", strconv.Itoa(resolvedW))
 		u.RawQuery = q.Encode()
 	}
 	return u.String(), nil

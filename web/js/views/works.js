@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, onEvent, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, clear, closeModal, copyText, el, localImg, localRawImg, onEvent, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
@@ -13,8 +13,8 @@ const state = {
   imgRev: 0,
 };
 
-function versionedLocalImg(path, rev = state.imgRev) {
-  const base = localImg(path);
+function versionedLocalImg(path, rev = state.imgRev, width = 960) {
+  const base = localImg(path, width);
   if (!rev || base.startsWith("data:")) return base;
   return `${base}${base.includes("?") ? "&" : "?"}v=${rev}`;
 }
@@ -333,7 +333,7 @@ async function openRunDetail(runId, ctx, onChanged) {
       const lp = localItems[i].localPath;
       if (statusBtn) statusBtn.textContent = `正在压缩参考图 (${i + 1}/${localItems.length})…`;
       try {
-        const enc = await toWebp(localImg(lp), { maxEdge: 1024, quality: 0.82 });
+        const enc = await toWebp(localRawImg(lp), { maxEdge: 1024, quality: 0.82 });
         if (enc) refEncoded[lp] = enc;
       } catch {}
     }
@@ -872,7 +872,7 @@ async function openRunDetail(runId, ctx, onChanged) {
     for (const id of ids) {
       const im = run.images.find((x) => x.id === id);
       btn.textContent = `正在压缩 WebP ${++n}/${ids.length}…`;
-      const url = im ? await toWebp(localImg(im.path), { maxEdge: 1024, quality: 0.85 }) : "";
+      const url = im ? await toWebp(localRawImg(im.path), { maxEdge: 1024, quality: 0.85 }) : "";
       if (url) {
         encoded[id] = url;
         orderedDataUrls.push(url);
@@ -934,11 +934,10 @@ async function openRunDetail(runId, ctx, onChanged) {
     brokenCard.hidden = true;
     emptyHero.hidden = true;
     heroImg.hidden = false;
-    heroImg.src = versionedLocalImg(im.path);
+    heroImg.src = versionedLocalImg(im.path, state.imgRev, 960);
     heroImg.alt = `${run.title || "作品"} #${activeIdx + 1}`;
     setZoom(false);
-    const dim = im.width && im.height ? ` · ${im.width}×${im.height}` : "";
-    stageMetaEl.textContent = doneImages.length > 1 ? `第 ${activeIdx + 1} / ${doneImages.length} 张${dim}` : `原图${dim}`;
+    stageMetaEl.textContent = doneImages.length > 1 ? `第 ${activeIdx + 1} / ${doneImages.length} 张 · 压缩预览` : "压缩预览";
     renderFilmstrip();
     syncPostSkillCard();
     if (!inspPromptDirty && im.prompt) {

@@ -2406,8 +2406,8 @@ function openExtensionItemDetail(meta, item, ctx, initialVariantKey = "") {
   const loadStageVar = (v) => {
     if (!v) return;
     const seq = ++stageLoadSeq;
-    const thumb = galleryImg(v.thumbUrl || v.imageUrl || "");
-    const full = galleryImg(v.imageUrl || v.thumbUrl || "");
+    const thumb = galleryImg(v.thumbUrl || v.imageUrl || "", 480);
+    const full = galleryImg(v.imageUrl || v.thumbUrl || "", 960);
     if (thumb) stageImg.src = thumb;
     if (full && full !== thumb) {
       const pre = new Image();

@@ -1187,11 +1187,11 @@ export function openReferencePickerModal({
       const isBusy = materializingKey === compKey;
 
       const thumbSrc = activeVar
-        ? galleryImg(activeVar.thumbUrl || activeVar.imageUrl || "")
-        : galleryImg(item.thumbUrl || item.imageUrl || "");
+        ? galleryImg(activeVar.thumbUrl || activeVar.imageUrl || "", 480)
+        : galleryImg(item.thumbUrl || item.imageUrl || "", 480);
       const fullSrc = activeVar
-        ? galleryImg(activeVar.imageUrl || activeVar.thumbUrl || "")
-        : galleryImg(item.imageUrl || item.thumbUrl || "");
+        ? galleryImg(activeVar.imageUrl || activeVar.thumbUrl || "", 960)
+        : galleryImg(item.imageUrl || item.thumbUrl || "", 960);
 
       const stageImg = el("img", { src: thumbSrc, alt: item.name || item.id });
       const seq = ++inspectStageSeq;

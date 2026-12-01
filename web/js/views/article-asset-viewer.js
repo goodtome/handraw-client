@@ -148,7 +148,10 @@ export function renderAssetViewer(container, preview, callbacks = {}) {
 
   const kind = preview.kind || inferVaultFileKind(preview.path);
   const ext = (preview.ext || getFileExt(preview.path) || "").toUpperCase();
-  const assetUrl = preview.assetUrl || `/files/vault-asset?path=${encodeURIComponent(preview.path)}`;
+  const rawAssetUrl = preview.assetUrl || `/files/vault-asset?path=${encodeURIComponent(preview.path)}`;
+  const assetUrl = kind === "image" && !/[?&]w=/.test(rawAssetUrl)
+    ? `${rawAssetUrl}${rawAssetUrl.includes("?") ? "&" : "?"}w=960`
+    : rawAssetUrl;
   const metaExtraPill = el("span", { class: "ic-asset-pill hidden" });
   const extraControls = el("div", { class: "ic-asset-bar-group" });
 
@@ -196,7 +199,7 @@ export function renderAssetViewer(container, preview, callbacks = {}) {
     const zoomLabelBtn = el("button", {
       type: "button",
       class: "btn btn-sm",
-      title: "在「适应窗口」与「100% 原始尺寸」间切换",
+      title: "在「适应窗口」与「100% 预览尺寸」间切换",
       onClick: () => {
         if (zoomMode === "fit") {
           zoomMode = "scale";
@@ -255,10 +258,6 @@ export function renderAssetViewer(container, preview, callbacks = {}) {
     imgEl.addEventListener("load", () => {
       natW = imgEl.naturalWidth || 0;
       natH = imgEl.naturalHeight || 0;
-      if (natW && natH) {
-        metaExtraPill.textContent = `${natW} × ${natH}`;
-        metaExtraPill.classList.remove("hidden");
-      }
     });
     imgEl.addEventListener("dblclick", () => zoomLabelBtn.click());
     imgEl.addEventListener("error", () => {

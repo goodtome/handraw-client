@@ -175,35 +175,56 @@ export function toast(msg) {
   setTimeout(() => t.remove(), 3400);
 }
 
-export function packImg(rel, width = 480) {
-  if (!rel) return "/img/logo.svg";
-  if (rel.startsWith("http") || rel.startsWith("/") || rel.startsWith("data:")) return galleryImg(rel);
-  if (!rel.startsWith("images/")) return localImg(rel);
-  const clean = "/" + rel.replace(/^\/+/, "");
-  return remoteThumb(clean, width);
+const MAX_DISPLAY_IMAGE_WIDTH = 960;
+
+function clampDisplayImageWidth(width, fallback = 480) {
+  const n = Number(width);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(48, Math.min(MAX_DISPLAY_IMAGE_WIDTH, Math.round(n)));
 }
 
-export function localImg(p) {
+export function packImg(rel, width = 480) {
+  const w = clampDisplayImageWidth(width, 480);
+  if (!rel) return "/img/logo.svg";
+  if (rel.startsWith("http") || rel.startsWith("/") || rel.startsWith("data:")) return galleryImg(rel, w);
+  if (!rel.startsWith("images/")) return localImg(rel, w);
+  const clean = "/" + rel.replace(/^\/+/, "");
+  return remoteThumb(clean, w);
+}
+
+export function localRawImg(p) {
   if (!p) return "/img/logo.svg";
   if (p.startsWith("/files/") || p.startsWith("http") || p.startsWith("data:")) return p;
   if (p.startsWith("images/")) return packImg(p);
   return "/files/local?p=" + encodeURIComponent(p) + "&t=" + encodeURIComponent(getToken());
 }
 
-export function galleryImg(url) {
+export function localImg(p, width = MAX_DISPLAY_IMAGE_WIDTH) {
+  if (!p) return "/img/logo.svg";
+  if (p.startsWith("/files/") || p.startsWith("http") || p.startsWith("data:")) return p;
+  const w = clampDisplayImageWidth(width, MAX_DISPLAY_IMAGE_WIDTH);
+  if (p.startsWith("images/")) return packImg(p, Math.min(480, w));
+  return "/files/local?p=" + encodeURIComponent(p) + "&w=" + encodeURIComponent(w) + "&t=" + encodeURIComponent(getToken());
+}
+
+export function galleryImg(url, width = 480) {
   if (!url) return "/img/logo.svg";
-  if (url.startsWith("http") || url.startsWith("data:")) return url;
+  const w = clampDisplayImageWidth(width, 480);
+  if (url.startsWith("data:")) return url;
+  if (url.startsWith("http://") || url.startsWith("https://")) return remoteThumb(url, w);
   if (url.startsWith("/files/remote")) {
-    if (/[?&]t=/.test(url)) return url;
-    const sep = url.includes("?") ? "&" : "?";
-    return url + sep + "t=" + encodeURIComponent(getToken());
+    let out = url.replace(/([?&]w=)\d+/i, (_, pfx) => pfx + w);
+    if (!/[?&]w=/.test(out)) out += (out.includes("?") ? "&" : "?") + "w=" + encodeURIComponent(w);
+    if (!/[?&]t=/.test(out)) out += (out.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(getToken());
+    return out;
   }
   if (url.startsWith("/api/galleries/")) {
     const sep = url.includes("?") ? "&" : "?";
     return url + sep + "t=" + encodeURIComponent(getToken());
   }
+  if (/^\/(?:images|uploads|generated|avatars)\//.test(url)) return remoteThumb(url, w);
   if (url.startsWith("/")) return url;
-  return packImg(url);
+  return packImg(url, w);
 }
 
 function isProxiedSiteImageURL(rawUrl, siteBase = "") {
@@ -224,6 +245,7 @@ function isProxiedSiteImageURL(rawUrl, siteBase = "") {
 export function remoteThumb(src, width = 480, siteBase = "") {
   if (!src) return "/img/logo.svg";
   if (src.startsWith("/img/") || src.startsWith("/files/") || src.startsWith("data:")) return src;
+  const w = clampDisplayImageWidth(width, 480);
   let full = src;
   const isRel = src.startsWith("/") && !src.startsWith("//");
   if (isRel) {
@@ -237,7 +259,7 @@ export function remoteThumb(src, width = 480, siteBase = "") {
   if (!isRel && !isProxiedSiteImageURL(full, siteBase)) {
     return full;
   }
-  return `/files/remote?url=${encodeURIComponent(full)}&w=${encodeURIComponent(width)}&t=${encodeURIComponent(getToken())}`;
+  return `/files/remote?url=${encodeURIComponent(full)}&w=${encodeURIComponent(w)}&t=${encodeURIComponent(getToken())}`;
 }
 
 // toWebp encodes an image as a WebP data URL for sharing (docs/sharing-v2.md:

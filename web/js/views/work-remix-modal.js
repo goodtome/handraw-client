@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, localImg, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, clear, closeModal, copyText, el, localImg, localRawImg, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
 
 function absSiteUrl(pathOrUrl, siteBase) {
@@ -67,7 +67,7 @@ async function encodeLocalRefSpecs(refSpecs) {
   for (const rf of refSpecs) {
     if (!rf || rf.source === "gallery" || rf.source === "catalog" || !rf.localPath) continue;
     try {
-      const enc = await toWebp(localImg(rf.localPath), { maxEdge: 1024, quality: 0.82 });
+      const enc = await toWebp(localRawImg(rf.localPath), { maxEdge: 1024, quality: 0.82 });
       if (enc) refEncoded[rf.localPath] = enc;
     } catch {}
   }
@@ -159,7 +159,7 @@ export function openShareInspirationModal(item, ctx, onDone) {
     el("span", { class: "muted", style: { fontSize: "11.5px" } }, "效果图免费展示，完整提示词与可替换变量需消耗积分后解锁。积分仅用于解锁收费提示词、付费画风与社区付费贴，不可兑换生图额度。")
   );
 
-  const previewImgSrc = item.imagePath ? localImg(item.imagePath) : (item.imageUrl ? remoteThumb(item.imageUrl, 360) : "");
+  const previewImgSrc = item.imagePath ? localImg(item.imagePath, 360) : (item.imageUrl ? remoteThumb(item.imageUrl, 360) : "");
   const conflictArea = el("div", { class: "col", style: { gap: "6px" } });
   const body = el("div", { class: "col", style: { gap: "12px" } },
     previewImgSrc ? el("div", { class: "row", style: { gap: "12px", alignItems: "center" } },
@@ -206,7 +206,7 @@ export function openShareInspirationModal(item, ctx, onDone) {
       try {
         let encoded = "";
         if (item.imagePath) {
-          encoded = await toWebp(localImg(item.imagePath), { maxEdge: 1024, quality: 0.85 });
+          encoded = await toWebp(localRawImg(item.imagePath), { maxEdge: 1024, quality: 0.85 });
         }
         const refEncoded = await encodeLocalRefSpecs(item.refSpecs);
         const res = await api("POST", `/api/inspirations/${encodeURIComponent(item.id)}/publish`, {
@@ -469,7 +469,7 @@ export function openBatchShareInspirationsModal(items, ctx, opts = {}) {
 
     queue.forEach((entry) => {
       const it = entry.item;
-      const thumbSrc = it.imagePath ? localImg(it.imagePath) : (it.imageUrl ? remoteThumb(it.imageUrl, 160) : "");
+      const thumbSrc = it.imagePath ? localImg(it.imagePath, 160) : (it.imageUrl ? remoteThumb(it.imageUrl, 160) : "");
       const excerpt = (it.promptZh || it.prompt || it.rawText || "").replace(/\s+/g, " ").trim().slice(0, 72);
 
       let statusNode = null;

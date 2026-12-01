@@ -648,6 +648,10 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string)
 		// Library folders can hold downloaded gallery content; an HTML/SVG file
 		// opened directly must not run as a same-origin page with the token (#171).
 		w.Header().Set("Content-Security-Policy", "sandbox")
+	} else if reqW := qint(r, "w", 0); reqW > 0 {
+		if serveLocalPreview(w, clean, st, reqW) {
+			return
+		}
 	}
 	http.ServeFile(w, r, clean)
 }

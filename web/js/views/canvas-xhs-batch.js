@@ -179,14 +179,27 @@ export function createXhsBatchController({
     return (catalog?.layouts || []).find((l) => String(resourceId(l) || "").toUpperCase() === key) || null;
   }
 
-  function renderStyleChip(code, { size = "sm", reason = "", onRemove = null, onClick = null } = {}) {
+  function styleModelCompatibilityWarning(code, modelRef) {
+    if (!code || !modelRef) return "";
+    const st = findStyleObj(code);
+    if (!st) return "";
+    const isProtected = Boolean((st.promptHidden || st.siteModelOnly || st.source === "exclusive" || st.source === "community") && !st.isMine);
+    if (!isProtected) return "";
+    const isSite = String(modelRef || "").trim().startsWith("site:");
+    if (!isSite) return "仅网站模型";
+    if (!st.unlocked) return "未解锁";
+    return "";
+  }
+
+  function renderStyleChip(code, { size = "sm", reason = "", onRemove = null, onClick = null, modelRef = "" } = {}) {
     const st = findStyleObj(code);
     const name = st ? resourceName(st) : "";
     const imgSrc = st?.image ? packImg(st.image, 160) : "";
+    const warn = modelRef ? styleModelCompatibilityWarning(code, modelRef) : "";
     const tag = onClick ? "button" : "div";
     const attrs = {
-      class: `pc-xhs-style-chip is-${size}` + (onClick ? " is-clickable" : ""),
-      title: [code, name, reason].filter(Boolean).join(" · "),
+      class: `pc-xhs-style-chip is-${size}` + (onClick ? " is-clickable" : "") + (warn ? " is-warn" : ""),
+      title: [code, name, warn ? `⚠ ${warn}` : "", reason].filter(Boolean).join(" · "),
     };
     if (onClick) {
       attrs.type = "button";
@@ -195,9 +208,12 @@ export function createXhsBatchController({
     const thumb = imgSrc
       ? el("img", { class: "pc-xhs-style-thumb", src: imgSrc, alt: name || code, loading: "lazy" })
       : el("span", { class: "pc-xhs-style-thumb is-placeholder" }, "🎨");
+    const subText = warn
+      ? `${code} · ⚠ ${warn}`
+      : (reason ? `${code} · ${reason}` : code);
     const textCol = el("div", { class: "pc-xhs-style-meta" },
       el("strong", null, name || code || "未选择"),
-      el("span", { class: "muted mono" }, reason ? `${code} · ${reason}` : code)
+      el("span", { class: "muted mono" + (warn ? " pc-xhs-warn-txt" : "") }, subText)
     );
     const rmBtn = onRemove
       ? el("button", {
@@ -893,8 +909,16 @@ export function createXhsBatchController({
 
   async function resumeBatch(batchId, node = null) {
     try {
-      if (node) {
-        const { payload } = buildBatchPayloadFromNode(node);
+      const targetNode = node
+        || (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === batchId)
+        || (state.graph.nodes || []).find((n) => n.type === "batch_runner")
+        || null;
+      if (targetNode) {
+        const { payload } = buildBatchPayloadFromNode(targetNode);
+        if ((payload.styleStrategy === "pool_round_robin" || payload.styleStrategy === "pool_ai") && !(payload.stylePool || []).length) {
+          toast("风格池为空，请先至少添加 1 个画风再继续执行");
+          return;
+        }
         await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, {
           items: payload.items,
           persona: payload.persona,
@@ -905,13 +929,14 @@ export function createXhsBatchController({
           visualConfig: payload.visualConfig,
           copyConfig: payload.copyConfig,
           topicFilePath: payload.topicFilePath,
+          applyToFailed: true,
         });
       }
       const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/resume`, {});
       if (res?.batch) batchDetails.set(batchId, { ...(batchDetails.get(batchId) || {}), ...res });
       state.activeBatchId = batchId;
       state.activePanel = "batch";
-      toast("已从断点继续执行");
+      toast("已同步最新配置并从断点继续执行");
       renderWorkspace();
     } catch (e) {
       toast(e.message || "续跑失败");
@@ -993,11 +1018,15 @@ export function createXhsBatchController({
         openResourceDialog("选择整批统一画风", catalog?.styles || [], visualConfig.style1, (picked) => {
           if (!picked) return;
           node.style1 = picked;
+          const warn = styleModelCompatibilityWarning(picked, visualConfig.modelRef);
+          if (warn === "仅网站模型") {
+            toast(`提示：${picked} 仅支持网站生图模型，当前非网站模型将无法直接生成`);
+          }
           recordEdit(true);
         }, { empty: "", allowRandom: false, kind: "style" });
       };
       appendNodes(stylePanel,
-        renderStyleChip(visualConfig.style1, { size: "md", reason: "点击更换整批画风", onClick: pickSingle })
+        renderStyleChip(visualConfig.style1, { size: "md", reason: "点击更换整批画风", onClick: pickSingle, modelRef: visualConfig.modelRef })
       );
     } else if (activeTab === "pool") {
       const pool = Array.isArray(node.stylePool) ? node.stylePool : [];
@@ -1017,6 +1046,7 @@ export function createXhsBatchController({
       pool.forEach((code) => {
         grid.appendChild(renderStyleChip(code, {
           size: "sm",
+          modelRef: visualConfig.modelRef,
           onRemove: () => {
             node.stylePool = pool.filter((c) => c !== code);
             recordEdit(true);
@@ -1032,6 +1062,10 @@ export function createXhsBatchController({
             const next = Array.isArray(node.stylePool) ? [...node.stylePool] : [];
             if (!next.includes(picked)) next.push(picked);
             node.stylePool = next;
+            const warn = styleModelCompatibilityWarning(picked, visualConfig.modelRef);
+            if (warn === "仅网站模型") {
+              toast(`提示：${picked} 仅支持网站生图模型，当前非网站模型将无法直接生成`);
+            }
             recordEdit(true);
           }, { empty: "", allowRandom: false, kind: "style" });
         },
@@ -1041,7 +1075,7 @@ export function createXhsBatchController({
       appendNodes(stylePanel,
         el("div", { class: "pc-xhs-ai-style-hint" },
           el("strong", null, "✨ AI 自动匹配画风"),
-          el("span", { class: "muted" }, "将按博主身份与每条选题内容，自动从已解锁/免费画风中挑选最契合的一款（单篇内所有配图自动锁定一致，可在选题里单独覆写）。")
+          el("span", { class: "muted" }, "将按博主身份、选题内容与当前生图模型，自动仅从当前模型可用的免费/已解锁画风中挑选最契合的一款（不会选中未解锁或不支持的受保护画风）。")
         )
       );
     }
@@ -1083,7 +1117,7 @@ export function createXhsBatchController({
 
     const mSel = buildGroupedModelSelect(modRes, node.modelRef || state.modelRef || "");
     mSel.style.maxWidth = "100%";
-    mSel.addEventListener("change", () => { node.modelRef = mSel.value; state.modelRef = mSel.value; recordEdit(false); });
+    mSel.addEventListener("change", () => { node.modelRef = mSel.value; state.modelRef = mSel.value; recordEdit(true); });
 
     const resRow = el("div", { class: "row", style: { gap: "4px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" } },
       el("div", { class: "row", style: { gap: "4px" } },

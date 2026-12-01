@@ -453,6 +453,15 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 		runner.mu.Unlock()
 		return nil, err
 	}
+	prevStrategy := b.StyleStrategy
+	prevPool := strings.Join(cleanStylePool(b.StylePool), ",")
+	prevStyle1 := strings.TrimSpace(b.VisualConfig.Style1)
+	prevStyle2 := strings.TrimSpace(b.VisualConfig.Style2)
+	prevModelRef := strings.TrimSpace(b.VisualConfig.ModelRef)
+	prevLayout := strings.TrimSpace(b.VisualConfig.Layout)
+	prevRatio := strings.TrimSpace(b.VisualConfig.Ratio)
+	prevResolution := strings.TrimSpace(b.VisualConfig.Resolution)
+
 	if req.Persona != nil {
 		b.Persona = *req.Persona
 	}
@@ -481,16 +490,35 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 		defCount := clampBatchImageCount(b.Persona.DefaultImageCount, 6)
 		b.Items = MergeBatchTopicItems(b.Items, req.Items, defCount)
 	}
-	if req.ApplyToFailed {
+	styleChanged := prevStrategy != b.StyleStrategy ||
+		prevPool != strings.Join(cleanStylePool(b.StylePool), ",") ||
+		!strings.EqualFold(prevStyle1, strings.TrimSpace(b.VisualConfig.Style1)) ||
+		!strings.EqualFold(prevStyle2, strings.TrimSpace(b.VisualConfig.Style2)) ||
+		prevModelRef != strings.TrimSpace(b.VisualConfig.ModelRef)
+	visualChanged := styleChanged ||
+		!strings.EqualFold(prevLayout, strings.TrimSpace(b.VisualConfig.Layout)) ||
+		prevRatio != strings.TrimSpace(b.VisualConfig.Ratio) ||
+		prevResolution != strings.TrimSpace(b.VisualConfig.Resolution)
+
+	if req.ApplyToFailed || styleChanged || visualChanged {
 		for i := range b.Items {
-			if b.Items[i].Status == "failed" || b.Items[i].Status == "partial" || b.Items[i].Status == "pending" {
-				if b.Items[i].Status != "pending" {
-					b.Items[i].Status = "pending"
+			st := b.Items[i].Status
+			if st == "failed" || st == "partial" || st == "pending" || st == "plan_ready" {
+				if req.ApplyToFailed || styleChanged {
+					b.Items[i].ResolvedStyle = ""
+					b.Items[i].StyleReason = ""
+				}
+				if st == "failed" {
 					b.Items[i].RunID = ""
 					b.Items[i].Error = ""
+					if len(b.Items[i].PlanSlides) > 0 {
+						b.Items[i].Status = "plan_ready"
+					} else {
+						b.Items[i].Status = "pending"
+					}
+				} else if st == "partial" && req.ApplyToFailed {
+					b.Items[i].Error = ""
 				}
-				b.Items[i].ResolvedStyle = ""
-				b.Items[i].StyleReason = ""
 			}
 		}
 	}

@@ -510,7 +510,12 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 				merged.Angle = strings.TrimSpace(inc.Angle)
 			}
 			merged.ImageCount = clampBatchImageCount(inc.ImageCount, defaultCount)
-			merged.StyleOverride = strings.TrimSpace(inc.StyleOverride)
+			nextOverride := strings.TrimSpace(inc.StyleOverride)
+			if !strings.EqualFold(merged.StyleOverride, nextOverride) {
+				merged.ResolvedStyle = ""
+				merged.StyleReason = ""
+			}
+			merged.StyleOverride = nextOverride
 			merged.Enabled = inc.Enabled
 			if !merged.Enabled && merged.Status == "pending" {
 				merged.Status = "skipped"

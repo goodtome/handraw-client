@@ -512,3 +512,121 @@ func TestXHSBatchPlanFirstGate(t *testing.T) {
 		t.Fatalf("expected 4 images and 2 posts after approval, got imgs=%d items=%+v", imgHits.Load(), done.Items)
 	}
 }
+
+func TestXHSBatchAIAutoSkipsSiteOnlyStylesAndResumeAppliesUpdatedPool(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	_, _, imgHits := setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 30 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 2)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	// Seed a protected exclusive style (FC-027, promptHidden & siteModelOnly, even if unlocked)
+	// plus a locked community style (CS-999) into the cached community catalog.
+	snap := communityCatalogSnapshot{
+		Styles: []resources.Style{
+			{
+				Number:        "FC-027",
+				NameZh:        "电影感颗粒极简光影平涂",
+				Source:        "exclusive",
+				PromptHidden:  true,
+				SiteModelOnly: true,
+				Unlocked:      true,
+			},
+			{
+				Number:        "CS-999",
+				NameZh:        "未解锁社区画风",
+				Source:        "community",
+				PromptHidden:  true,
+				SiteModelOnly: true,
+				Unlocked:      false,
+			},
+		},
+	}
+	rawSnap, _ := json.Marshal(snap)
+	cacheKey := communityCatalogCacheKey + ":" + srv.Site.Base() + ":" + srv.Site.TokenFingerprint()
+	srv.setMarketCache(cacheKey, rawSnap)
+
+	// 1. Non-site model (BYOK) must NEVER see FC-027 or CS-999 in eligibleStyles / ai_auto candidates.
+	byokEligible := srv.xhsBatch().eligibleStyles(ctx, "mockxhs:img-1")
+	for _, st := range byokEligible {
+		if st.Number == "FC-027" || st.Number == "CS-999" {
+			t.Fatalf("BYOK model must not include protected style %s in eligibleStyles", st.Number)
+		}
+	}
+	// Site model may see unlocked FC-027, but must still exclude locked CS-999.
+	siteEligible := srv.xhsBatch().eligibleStyles(ctx, "site:gemini-2.5")
+	foundFC, foundCS := false, false
+	for _, st := range siteEligible {
+		if st.Number == "FC-027" {
+			foundFC = true
+		}
+		if st.Number == "CS-999" {
+			foundCS = true
+		}
+	}
+	if !foundFC || foundCS {
+		t.Fatalf("expected site model to include unlocked FC-027 and exclude locked CS-999, got foundFC=%v foundCS=%v", foundFC, foundCS)
+	}
+
+	// 2. Simulate a batch where Topic 1 previously failed with stale ResolvedStyle="FC-027"
+	// and PlanSlides already generated.
+	sim := XHSBatchDoc{
+		ID:            "xhsb_stale_fc027",
+		Title:         "风格替换续跑回归",
+		Status:        "paused_error",
+		PauseReason:   "第 1 篇出图失败：官网独占资源 FC-027 已隐藏提示词",
+		GateMode:      GateAuto,
+		StyleStrategy: StyleStrategyAIAuto,
+		OnError:       OnErrorPause,
+		Persona:       PersonaProfile{Name: "测试博主", Niche: "极简电影感穿搭", DefaultImageCount: 2},
+		VisualConfig:  BatchVisualConfig{ModelRef: "mockxhs:img-1", Style1: "FA-001", Resolution: "1k", Ratio: "3:4"},
+		CopyConfig:    BatchCopyConfig{Platform: "xiaohongshu", ModelRef: "mockxhs:txt-1"},
+		Items: []BatchTopicItem{
+			{
+				ID:            "tp_fail_1",
+				Index:         0,
+				Topic:         "极简光影秋冬大衣怎么搭",
+				ImageCount:    2,
+				Enabled:       true,
+				Status:        "failed",
+				Error:         "官网独占资源 FC-027《电影感颗粒极简光影平涂》已隐藏提示词",
+				ResolvedStyle: "FC-027",
+				StyleReason:   "旧的AI推荐",
+				PlanSlides: []BatchSlidePlan{
+					{Index: 0, Role: "cover", Title: "封面", Theme: "秋冬大衣极简手绘封面", Text: "极简大衣公式"},
+					{Index: 1, Role: "body", Title: "要点1", Theme: "版型与材质手绘拆解", Text: "看肩线和克重"},
+				},
+			},
+		},
+	}
+	srv.xhsBatch().mu.Lock()
+	if err := srv.xhsBatch().saveDocLocked(&sim); err != nil {
+		srv.xhsBatch().mu.Unlock()
+		t.Fatalf("saveDocLocked failed: %v", err)
+	}
+	srv.xhsBatch().mu.Unlock()
+
+	// 3. User switches to stylePool ["FA-002"] (pool_round_robin) via PATCH and clicks Resume.
+	h := srv.Handler()
+	rrPatch := doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/batch/"+sim.ID+"/items", map[string]any{
+		"styleStrategy": "pool_round_robin",
+		"stylePool":     []string{"FA-002"},
+	})
+	if rrPatch.Code != 200 {
+		t.Fatalf("patch stylePool failed: %d %s", rrPatch.Code, rrPatch.Body.String())
+	}
+
+	rrResume := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+sim.ID+"/resume", nil)
+	if rrResume.Code != 200 {
+		t.Fatalf("resume after stylePool update failed: %d %s", rrResume.Code, rrResume.Body.String())
+	}
+	done := waitForBatchStatus(t, srv, sim.ID, "completed")
+	if done.Items[0].ResolvedStyle != "FA-002" {
+		t.Fatalf("expected updated style FA-002 after resume, got %q", done.Items[0].ResolvedStyle)
+	}
+	if done.Items[0].Status != "done" || done.Items[0].PostID == "" || imgHits.Load() != 2 {
+		t.Fatalf("expected completed topic with 2 images and post, got status=%q post=%q imgs=%d", done.Items[0].Status, done.Items[0].PostID, imgHits.Load())
+	}
+}

@@ -7040,6 +7040,11 @@ dialog.modal-resource-editor .modal-body {
 .pc-xhs-slides-details { font-size: 12px; }
 .pc-xhs-slides-details > summary { cursor: pointer; color: var(--ink-muted); font-weight: 500; }
 .pc-xhs-slide-edit-row { display: grid; grid-template-columns: 34px 1fr 1fr; gap: 5px; align-items: center; }
+.pc-xhs-style-chip.is-warn {
+  border-color: rgba(183, 66, 39, 0.55);
+  background: rgba(183, 66, 39, 0.06);
+}
+.pc-xhs-warn-txt { color: #b74227 !important; font-weight: 600; }
 @media (prefers-reduced-motion: reduce) {
   .pc-xhs-progress-fill { transition: none; }
 }

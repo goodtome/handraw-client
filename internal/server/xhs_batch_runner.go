@@ -286,20 +286,34 @@ func (r *XHSBatchRunner) Resume(batchID string) (*XHSBatchDoc, error) {
 	if b.Status == "paused_plan_review" {
 		b.PlanApproved = true
 	}
-	// Reset transient error states on items that should retry on resume.
-	if b.Status == "paused_error" || b.Status == "paused_recovered" {
-		for i := range b.Items {
-			if !b.Items[i].Enabled {
-				continue
-			}
-			if b.Items[i].Status == "failed" {
-				if len(b.Items[i].PlanSlides) > 0 {
-					b.Items[i].Status = "plan_ready"
-				} else {
-					b.Items[i].Status = "pending"
+	// Reset transient error states on items that should retry on resume, and
+	// invalidate any stale ResolvedStyle that is no longer compatible with the
+	// current style strategy / pool / modelRef (#259).
+	for i := range b.Items {
+		if !b.Items[i].Enabled {
+			continue
+		}
+		if (b.Items[i].Status == "failed" || b.Items[i].Status == "plan_ready" || b.Items[i].Status == "pending") && b.Items[i].ResolvedStyle != "" {
+			if !r.isResolvedStyleValidForBatch(context.Background(), b, i) {
+				b.Items[i].ResolvedStyle = ""
+				b.Items[i].StyleReason = ""
+				if b.Items[i].Status == "failed" {
+					b.Items[i].RunID = ""
 				}
-				b.Items[i].Error = ""
 			}
+		}
+		if (b.Status == "paused_error" || b.Status == "paused_recovered" || b.Status == "paused") && b.Items[i].Status == "failed" {
+			if b.Items[i].RunID != "" {
+				if _, doneCnt, _, _, _ := r.inspectRunImages(b.Items[i].RunID); doneCnt == 0 {
+					b.Items[i].RunID = ""
+				}
+			}
+			if len(b.Items[i].PlanSlides) > 0 {
+				b.Items[i].Status = "plan_ready"
+			} else {
+				b.Items[i].Status = "pending"
+			}
+			b.Items[i].Error = ""
 		}
 	}
 	b.Status = "running"
@@ -600,12 +614,12 @@ func isCircuitBreakerError(err error) bool {
 	}
 	var ae *apiError
 	if errors.As(err, &ae) {
-		if ae.Status == http.StatusPaymentRequired || ae.Status == http.StatusUnauthorized || ae.Code == "insufficient_cash" || ae.Code == "asset_locked" {
+		if ae.Status == http.StatusPaymentRequired || ae.Status == http.StatusUnauthorized || ae.Code == "insufficient_cash" || ae.Code == "asset_locked" || ae.Code == "site_model_required" {
 			return true
 		}
 	}
 	msg := strings.ToLower(err.Error())
-	for _, kw := range []string{"余额不足", "insufficient", "not logged in", "未登录", "登录已过期", "付费", "asset_locked", "402", "401"} {
+	for _, kw := range []string{"余额不足", "insufficient", "not logged in", "未登录", "登录已过期", "付费", "asset_locked", "site_model_required", "已隐藏提示词", "402", "401"} {
 		if strings.Contains(msg, kw) {
 			return true
 		}
@@ -669,8 +683,33 @@ func (r *XHSBatchRunner) processOneTopic(ctx context.Context, batchID string, id
 	it := b.Items[idx]
 	topicID := it.ID
 
-	// Step 1: Planning (skipped if already planned and slides exist).
+	// Invalidate stale ResolvedStyle if style strategy / pool / modelRef changed
+	// or if the previously chosen style is unusable for the current model (#259).
+	if it.ResolvedStyle != "" && !r.isResolvedStyleValidForBatch(ctx, b, idx) {
+		b, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
+			item.ResolvedStyle = ""
+			item.StyleReason = ""
+		})
+		it = b.Items[idx]
+	}
+
+	// Step 1: Planning (skipped if already planned and slides + valid style exist).
 	if len(it.PlanSlides) == 0 || it.ResolvedStyle == "" {
+		// Fast path: slides already exist and the new style is deterministic
+		// (single / pool_round_robin / styleOverride) -> update style without re-calling LLM.
+		if len(it.PlanSlides) > 0 && it.ResolvedStyle == "" {
+			if fixedStyle, styleReason, aiCands := r.resolveDeterministicStyle(ctx, b, idx); fixedStyle != "" && len(aiCands) == 0 {
+				b, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
+					item.ResolvedStyle = fixedStyle
+					item.StyleReason = styleReason
+					item.Error = ""
+				})
+				it = b.Items[idx]
+			}
+		}
+	}
+	if len(it.PlanSlides) == 0 || it.ResolvedStyle == "" {
+		existingSlides := it.PlanSlides
 		if _, err := r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 			item.Status = "planning"
 			item.Error = ""
@@ -697,6 +736,9 @@ func (r *XHSBatchRunner) processOneTopic(ctx context.Context, batchID string, id
 				item.Error = err.Error()
 			})
 			return false, false
+		}
+		if len(existingSlides) > 0 {
+			slides = existingSlides
 		}
 		b, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 			item.PlanSlides = slides
@@ -821,20 +863,96 @@ func (r *XHSBatchRunner) processOneTopic(ctx context.Context, batchID string, id
 	return false, true
 }
 
-func (r *XHSBatchRunner) unlockedStyles(ctx context.Context) []resources.Style {
+// isStyleCodeUsableForModel mirrors executeGenerate's protected-resource gate
+// (#162) so AI auto-selection and style-pool validation never pick a style that
+// is locked or requires a website model when running on a BYOK/local model.
+func (r *XHSBatchRunner) isStyleCodeUsableForModel(ctx context.Context, code, modelRef string) bool {
+	clean := strings.TrimSpace(code)
+	if clean == "" {
+		return false
+	}
+	if r.s != nil {
+		clean = r.s.resolveOwnCode(ctx, "style", clean)
+	}
+	isSite := strings.HasPrefix(strings.TrimSpace(modelRef), "site:")
+	if r.s != nil {
+		if prot, meta := r.s.inspectProtectedResource(ctx, "style", clean); prot {
+			if !isSite {
+				return false
+			}
+			if !meta.Known || (!meta.Unlocked && !meta.IsMine) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (r *XHSBatchRunner) eligibleStyles(ctx context.Context, modelRef string) []resources.Style {
 	p := r.s.Pack()
 	var snap communityCatalogSnapshot
 	if r.s != nil {
 		snap = r.s.communityCatalog(ctx, false)
 	}
 	all := mergedCanvasStyles(p, snap)
+	isSite := strings.HasPrefix(strings.TrimSpace(modelRef), "site:")
 	var out []resources.Style
 	for _, st := range all {
-		if !isCanvasStyleLocked(st) {
-			out = append(out, st)
+		if isCanvasStyleLocked(st) {
+			continue
 		}
+		// Non-site models cannot use prompt-hidden / site-model-only / exclusive / community styles
+		// unless the user owns a local copy that resolves outside protected resources.
+		if !isSite && (st.PromptHidden || st.SiteModelOnly || st.Source == "exclusive" || st.Source == "community") && !st.IsMine {
+			continue
+		}
+		if !r.isStyleCodeUsableForModel(ctx, st.Number, modelRef) {
+			continue
+		}
+		out = append(out, st)
 	}
 	return out
+}
+
+func (r *XHSBatchRunner) isResolvedStyleValidForBatch(ctx context.Context, b *XHSBatchDoc, idx int) bool {
+	if b == nil || idx < 0 || idx >= len(b.Items) {
+		return false
+	}
+	it := b.Items[idx]
+	cur := strings.TrimSpace(it.ResolvedStyle)
+	if cur == "" {
+		return false
+	}
+	if !r.isStyleCodeUsableForModel(ctx, cur, b.VisualConfig.ModelRef) {
+		return false
+	}
+	if ov := strings.TrimSpace(it.StyleOverride); ov != "" {
+		return strings.EqualFold(cur, ov)
+	}
+	pool := cleanStylePool(b.StylePool)
+	if len(pool) == 0 {
+		pool = cleanStylePool(b.Persona.StylePool)
+	}
+	switch NormalizeStyleStrategy(b.StyleStrategy) {
+	case StyleStrategySingle:
+		want := strings.TrimSpace(firstStr(b.VisualConfig.Style1, b.Persona.DefaultStyle))
+		if want != "" && !strings.EqualFold(cur, want) {
+			return false
+		}
+		return true
+	case StyleStrategyPoolRoundRobin, StyleStrategyPoolAI:
+		if len(pool) > 0 {
+			for _, id := range pool {
+				if strings.EqualFold(id, cur) {
+					return true
+				}
+			}
+			return false
+		}
+		return true
+	default: // ai_auto
+		return true
+	}
 }
 
 func (r *XHSBatchRunner) enabledOrdinal(b *XHSBatchDoc, idx int) int {
@@ -849,20 +967,20 @@ func (r *XHSBatchRunner) enabledOrdinal(b *XHSBatchDoc, idx int) int {
 
 func (r *XHSBatchRunner) resolveDeterministicStyle(ctx context.Context, b *XHSBatchDoc, idx int) (code, reason string, aiCandidates []resources.Style) {
 	it := b.Items[idx]
-	if it.ResolvedStyle != "" {
+	if it.ResolvedStyle != "" && r.isResolvedStyleValidForBatch(ctx, b, idx) {
 		return it.ResolvedStyle, it.StyleReason, nil
 	}
 	if it.StyleOverride != "" {
 		return it.StyleOverride, "选题指定画风", nil
 	}
-	unlocked := r.unlockedStyles(ctx)
+	eligible := r.eligibleStyles(ctx, b.VisualConfig.ModelRef)
 	byCode := map[string]resources.Style{}
-	for _, st := range unlocked {
+	for _, st := range eligible {
 		byCode[strings.ToUpper(strings.TrimSpace(st.Number))] = st
 	}
 	fallbackStyle := firstStr(b.VisualConfig.Style1, b.Persona.DefaultStyle)
-	if fallbackStyle == "" && len(unlocked) > 0 {
-		fallbackStyle = unlocked[0].Number
+	if fallbackStyle == "" && len(eligible) > 0 {
+		fallbackStyle = eligible[0].Number
 	}
 	if fallbackStyle == "" {
 		fallbackStyle = "FA-001"
@@ -885,19 +1003,26 @@ func (r *XHSBatchRunner) resolveDeterministicStyle(ctx context.Context, b *XHSBa
 		if len(pool) == 0 {
 			return fallbackStyle, "默认统一画风", nil
 		}
-		var cands []resources.Style
+		var usableCands []resources.Style
+		var allPoolCands []resources.Style
 		for _, id := range pool {
-			if st, ok := byCode[strings.ToUpper(id)]; ok {
-				cands = append(cands, st)
-			} else {
-				cands = append(cands, resources.Style{Number: id, NameZh: id})
+			st, ok := byCode[strings.ToUpper(id)]
+			if !ok {
+				st = resources.Style{Number: id, NameZh: id}
+			}
+			allPoolCands = append(allPoolCands, st)
+			if r.isStyleCodeUsableForModel(ctx, id, b.VisualConfig.ModelRef) {
+				usableCands = append(usableCands, st)
 			}
 		}
-		return "", "AI 风格池优选", cands
+		if len(usableCands) > 0 {
+			return "", "AI 风格池优选", usableCands
+		}
+		return "", "AI 风格池优选", allPoolCands
 
 	case StyleStrategyAIAuto:
 		query := strings.TrimSpace(b.Persona.Niche + " " + it.Topic + " " + it.Angle)
-		recs := recommendCanvasStylesLocally(query, unlocked, 12)
+		recs := recommendCanvasStylesLocally(query, eligible, 12)
 		var cands []resources.Style
 		seen := map[string]bool{}
 		for _, rec := range recs {
@@ -907,9 +1032,12 @@ func (r *XHSBatchRunner) resolveDeterministicStyle(ctx context.Context, b *XHSBa
 			}
 		}
 		if len(cands) == 0 {
-			for i := 0; i < len(unlocked) && i < 12; i++ {
-				cands = append(cands, unlocked[i])
+			for i := 0; i < len(eligible) && i < 12; i++ {
+				cands = append(cands, eligible[i])
 			}
+		}
+		if len(cands) == 0 && len(eligible) > 0 {
+			return eligible[0].Number, "AI 按选题自动推荐", nil
 		}
 		return "", "AI 按选题自动推荐", cands
 

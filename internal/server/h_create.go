@@ -300,6 +300,10 @@ func (s *Server) fetchSiteModelsCached(ctx context.Context) json.RawMessage {
 
 const DefaultSiteImageModelRef = "site:gpt-image-2.6"
 
+// defaultSiteFreeConcurrency is the website's free concurrency cap, used when
+// its quote predates the freeMaxConcurrent field (#248).
+const defaultSiteFreeConcurrency = 5
+
 func resolveDefaultImageModel(configured string, siteModels []map[string]any) string {
 	if s := strings.TrimSpace(configured); s != "" {
 		return s
@@ -1120,7 +1124,8 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 
 	var quoteID string
-	var estCents, freeCnt int
+	var estCents, freeCnt, freeCap int
+	quotedItems := len(body.Items)
 	var siteSpecID string
 	effResolution := firstStr(body.Resolution, "1k")
 	effQuality := firstStr(body.Quality, "standard")
@@ -1151,9 +1156,14 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 			BalanceCents        int    `json:"balanceCents"`
 			Affordable          *bool  `json:"affordable"`
 			FreeDailyCapReached bool   `json:"freeDailyCapReached"`
+			FreeMaxConcurrent   *int   `json:"freeMaxConcurrent"`
 		}
 		_ = json.Unmarshal(rawQ, &q)
 		quoteID, estCents, freeCnt = q.QuoteID, q.TotalCents, q.FreeCount
+		freeCap = defaultSiteFreeConcurrency
+		if q.FreeMaxConcurrent != nil {
+			freeCap = *q.FreeMaxConcurrent
+		}
 		if estCents > 0 && q.Affordable != nil && !*q.Affordable {
 			free1k, hasBonus, known := jobs.ProbeSiteEconomy1k(r.Context(), s.Site)
 			msg := jobs.FormatInsufficientCashError(effResolution, estCents, q.BalanceCents, free1k, known, hasBonus, q.FreeDailyCapReached)
@@ -1181,6 +1191,23 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 				"limitCents":  limit,
 				"count":       len(body.Items),
 			}, nil
+		}
+		// #248: the website reserves every free line of a quote at once and
+		// rejects more than freeCap free items outright. Quote the first group
+		// together; later items get no quote and are quoted one by one when
+		// they run, so they queue behind the in-flight free images.
+		if freeCap > 0 && freeCnt > freeCap && len(qItems) > freeCap {
+			rawQ, err := s.Site.Quote(r.Context(), qItems[:freeCap])
+			if err != nil {
+				return nil, err
+			}
+			var q struct {
+				QuoteID string `json:"quoteId"`
+			}
+			if json.Unmarshal(rawQ, &q) != nil || strings.TrimSpace(q.QuoteID) == "" {
+				return nil, errors.New("获取报价失败：网站未返回有效 quoteId")
+			}
+			quoteID, quotedItems = q.QuoteID, freeCap
 		}
 	}
 
@@ -1319,8 +1346,9 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 			Refs:       refs,
 			Mask:       maskPath,
 			RequestID:  jobs.NewID("req"),
-			QuoteID:    quoteID,
-			QuoteIndex: i,
+		}
+		if i < quotedItems {
+			spec.QuoteID, spec.QuoteIndex = quoteID, i
 		}
 		if isSite {
 			siteMode := firstStr(it.Mode, "pure-image")

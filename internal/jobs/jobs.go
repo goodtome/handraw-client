@@ -1000,7 +1000,9 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) ([]byt
 		res, err = m.Site.Generate(ctx, body)
 		if err != nil && !requoted {
 			var ae *site.APIError
-			if errors.As(err, &ae) && (ae.Code == "quote_expired" || ae.Code == "quote_required") {
+			// quota_changed: the free quota this quote counted on was used by
+			// another task; a fresh quote prices the item correctly (#248).
+			if errors.As(err, &ae) && (ae.Code == "quote_expired" || ae.Code == "quote_required" || ae.Code == "quota_changed") {
 				if qErr := m.requoteSiteItem(ctx, im, &spec, body); qErr == nil {
 					res, err = m.Site.Generate(ctx, body)
 				}

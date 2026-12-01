@@ -146,3 +146,132 @@ func TestSiteRetryAutoRequotesBeforeGenerate(t *testing.T) {
 		t.Fatalf("expected generate with fresh quoteId & quoteIndex=0, got calls=%d qid=%q idx=%v", genCalls.Load(), lastQuoteID, lastQuoteIdx)
 	}
 }
+
+// #248: quota_changed on a shared batch quote re-quotes just this item.
+func TestSiteQuotaChangedRequotesSingleItem(t *testing.T) {
+	const tinyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	pngBytes, _ := base64.StdEncoding.DecodeString(tinyPNG)
+
+	var quoteCalls atomic.Int32
+	var genCalls atomic.Int32
+	var lastQuoteID string
+	var lastQuoteIdx float64
+
+	var siteSrv *httptest.Server
+	siteSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/studio/quote":
+			n := quoteCalls.Add(1)
+			_, _ = w.Write([]byte(`{"quoteId":"quote_retry_fresh_` + string(rune('0'+n)) + `","totalCents":0,"freeCount":1}`))
+		case "/api/studio/generate":
+			genCalls.Add(1)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			qid, _ := body["quoteId"].(string)
+			qidx, _ := body["quoteIndex"].(float64)
+			lastQuoteID = qid
+			lastQuoteIdx = qidx
+			if qid == "quote_shared_batch" {
+				w.WriteHeader(409)
+				_, _ = w.Write([]byte(`{"error":{"code":"quota_changed","message":"免费额度已被其他任务使用，请重新确认费用"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"task_retry_ok","status":"succeeded","images":["` + siteSrv.URL + `/img/out.png"]}`))
+		case "/img/out.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer siteSrv.Close()
+
+	t.Setenv("HANDRAW_SECRETS", "memory")
+	t.Setenv("HANDRAW_HOME", t.TempDir())
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_retry")
+
+	worksDir := filepath.Join(t.TempDir(), "works")
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.SiteBase = siteSrv.URL
+		st.WorksDir = worksDir
+		return nil
+	})
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "jobs.sqlite"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	runDir := filepath.Join(worksDir, "run_quota_changed_1")
+	spec := Spec{
+		ModelRef:   "site:gpt-image-2.5",
+		Prompt:     "母亲节海报",
+		Ratio:      "3:4",
+		Resolution: "1k",
+		Quality:    "standard",
+		RequestID:  "req_old_failed",
+		QuoteID:    "quote_shared_batch",
+		QuoteIndex: 3,
+		SiteBody: map[string]any{
+			"model":      "gpt-image-2.5",
+			"resolution": "1k",
+			"quality":    "standard",
+			"ratio":      "3:4",
+			"specId":     "spec-gpt-25-1k",
+			"prompt":     "母亲节海报",
+		},
+	}
+	meta, _ := json.Marshal(spec)
+	run := &store.Run{
+		ID:     "run_quota_changed_1",
+		Mode:   "series",
+		Title:  "母亲节海报",
+		Model:  "site:gpt-image-2.5",
+		Source: "site",
+		Status: "failed",
+		Dir:    runDir,
+	}
+	im := store.Image{
+		ID:     "img_quota_changed_1",
+		Idx:    0,
+		Status: "queued",
+		Theme:  "母亲节海报",
+		Prompt: "母亲节海报",
+		Meta:   meta,
+	}
+	if err := db.InsertRun(run, []store.Image{im}); err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+
+	sc := site.New(siteSrv.URL)
+	doneCh := make(chan Event, 8)
+	mgr := New(db, sc, func(ev Event) {
+		if ev.Type == "image" && (ev.Status == "done" || ev.Status == "failed") {
+			doneCh <- ev
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx, 1)
+
+	// #248: the shared batch quote's free line was taken by another task.
+	mgr.Enqueue("img_quota_changed_1")
+
+	select {
+	case ev := <-doneCh:
+		if ev.Status != "done" {
+			t.Fatalf("expected image to succeed after re-quote, got status=%s err=%s", ev.Status, ev.Error)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for re-quoted image")
+	}
+
+	if quoteCalls.Load() != 1 {
+		t.Fatalf("expected 1 fresh quote call after quota_changed, got %d", quoteCalls.Load())
+	}
+	if genCalls.Load() != 2 || lastQuoteID != "quote_retry_fresh_1" || lastQuoteIdx != 0 {
+		t.Fatalf("expected generate with fresh quoteId & quoteIndex=0, got calls=%d qid=%q idx=%v", genCalls.Load(), lastQuoteID, lastQuoteIdx)
+	}
+}

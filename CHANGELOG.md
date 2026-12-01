@@ -2,6 +2,14 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.25 (2026-12-01)
+
+### Features
+- **Daily check-in (#250)**: the balance popover shows 每日签到 · 本月 n/20 with a 今日签到 +1 button (+1 community point per day, up to 20 a month, as on the website). The website decides the reward and enforces once-a-day, the monthly cap and per-network limits (handraw-web#664). The client sends one request at a time and never retries.
+
+### Fixes
+- **Topbar no longer jitters while an update downloads (#249)**: the updater reported progress on every downloaded chunk (about 1000 events per download), and each one refreshed the whole topbar. It now reports only when the percentage changes, progress repaints only the update button, and the button keeps a fixed width. The topbar and settings page show the same progress.
+
 ## v0.6.24 (2026-12-01)
 
 ### Fixes

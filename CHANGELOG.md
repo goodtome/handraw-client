@@ -2,6 +2,15 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.24 (2026-12-01)
+
+### Fixes
+- **Free batches above the website's free concurrency cap no longer fail (#248)**: a free batch of more than 5 images (e.g. the 6-image XHS note template) was sent as one quote and rejected outright with `free_concurrency_limited`. The first group now shares one quote, and the remaining images are quoted when they run and queue behind the in-flight free images. The cap comes from the website quote (`freeMaxConcurrent`, fallback 5). `quota_changed` now re-quotes the image instead of failing.
+- Chat planning lets the AI decide between verbatim and multi-image segmentation (#243). Removed the forced Simplified Chinese typography directive (#244). Created items use the edited subject for the title (#245). Theme planning is independent of style (#246).
+
+### Features
+- Logo design layouts LG-001..LG-018 (pure-image mode) (#241). Gallery thumbnails use edge-cached `?w=480` images (#242). Per-user stable arrangement of the website's daily ranking plan (#247).
+
 ## v0.6.23 (2026-11-29)
 
 ### Fixes

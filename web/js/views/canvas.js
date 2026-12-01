@@ -95,6 +95,13 @@ function cleanCanvasTitleCandidate(raw, maxLen = 28) {
   return isPlaceholderCanvasTitle(line) ? "" : line;
 }
 
+function canvasItemsPromptSig(items) {
+  return (items || [])
+    .slice(0, 8)
+    .map((it) => `${String(it?.theme || "").trim()}\u0000${String(it?.text || "").trim()}`)
+    .join("\u0001");
+}
+
 function deriveCanvasRunTitle(stateName, items, copyNodes = [], fallbackPrompt = "") {
   const explicit = stripCanvasComboSuffix(stateName);
   if (!isPlaceholderCanvasTitle(explicit)) return [...explicit].slice(0, 40).join("");
@@ -465,6 +472,8 @@ export async function renderCanvas(host, ctx, params = {}) {
   const state = {
     docId: params.docId || docs[0]?.id || "",
     name: docs[0]?.name || "未命名画布",
+    nameManual: Boolean(docs[0]?.name && !isPlaceholderCanvasTitle(docs[0].name)),
+    autoTitlePromptSig: "",
     modelRef: modRes.defaultModel || "site:gpt-image-2.6",
     view: "free", // free | guided
     panX: 0,
@@ -504,6 +513,8 @@ export async function renderCanvas(host, ctx, params = {}) {
   function loadDocObj(doc) {
     state.docId = doc.id || "";
     state.name = doc.name || "未命名画布";
+    state.nameManual = Boolean(doc.name && !isPlaceholderCanvasTitle(doc.name));
+    state.autoTitlePromptSig = "";
     const d = typeof doc.data === "string" ? JSON.parse(doc.data) : (doc.data || {});
     state.graph = normalizeGraphData(d, catalog, recipes);
     if (typeof d.panX === "number") state.panX = d.panX;
@@ -862,7 +873,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     title: "点击直接修改画布名称",
   });
   titleIn.addEventListener("input", () => {
-    state.name = titleIn.value.trim() || "未命名画布";
+    const trimmed = titleIn.value.trim();
+    state.name = trimmed || "未命名画布";
+    state.nameManual = Boolean(trimmed && !isPlaceholderCanvasTitle(trimmed));
     recordEdit(false);
   });
 
@@ -2847,10 +2860,14 @@ export async function renderCanvas(host, ctx, params = {}) {
             state.graph = ensurePostNode(normalizeGraphData({ nodes, edges }, catalog, recipes));
             const firstOutAfterBuild = state.graph.nodes.find((n) => n.type === "output");
             const builtExp = firstOutAfterBuild ? expandOutputNode(firstOutAfterBuild) : { items: [], count: 0 };
-            if (isPlaceholderCanvasTitle(state.name)) {
-              const autoTitle = cleanCanvasTitleCandidate(res.title || res.raw?.title || "", 24)
-                || deriveCanvasRunTitle("", builtExp.items || [], [], text);
-              if (autoTitle) state.name = autoTitle;
+            // AI Assistant replaces the entire workflow graph, so always refresh the
+            // canvas/series title to match the new workflow (#252).
+            const autoTitle = cleanCanvasTitleCandidate(res.title || res.raw?.title || "", 24)
+              || deriveCanvasRunTitle("", builtExp.items || [], [], text);
+            if (autoTitle) {
+              state.name = autoTitle;
+              state.nameManual = false;
+              state.autoTitlePromptSig = canvasItemsPromptSig(builtExp.items || []);
             }
             state.activePanel = "";
             recordEdit(true);
@@ -3097,6 +3114,8 @@ export async function renderCanvas(host, ctx, params = {}) {
   function newCanvas() {
     state.docId = "";
     state.name = "未命名画布";
+    state.nameManual = false;
+    state.autoTitlePromptSig = "";
     state.graph = blankGraph(catalog);
     state.view = "free";
     state.activePanel = "assistant";
@@ -3233,7 +3252,9 @@ export async function renderCanvas(host, ctx, params = {}) {
         type: "button",
         class: "btn btn-primary",
         onClick: async () => {
-          state.name = nameInput.value.trim() || "未命名画布";
+          const trimmed = nameInput.value.trim();
+          state.name = trimmed || "未命名画布";
+          state.nameManual = Boolean(trimmed && !isPlaceholderCanvasTitle(trimmed));
           closeModal();
           await saveCanvas();
         },
@@ -3301,7 +3322,11 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.copyRunningIds.add(copyNode.id);
     renderWorkspace();
     try {
-      const effectiveCopyTitle = deriveCanvasRunTitle(state.name, exp.items, [], state.assistantPrompt);
+      const copyPromptSig = canvasItemsPromptSig(exp.items);
+      const copyBaseName = (state.nameManual || (state.autoTitlePromptSig && copyPromptSig === state.autoTitlePromptSig))
+        ? state.name
+        : "";
+      const effectiveCopyTitle = deriveCanvasRunTitle(copyBaseName, exp.items, [], copyBaseName ? state.assistantPrompt : "");
       const res = await api("POST", "/api/canvas/copy", {
         platform: copyNode.platform || "xiaohongshu",
         tone: copyNode.tone || "干货种草",
@@ -3450,9 +3475,15 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     try {
       const copyNodes = state.graph.nodes.filter((n) => n.type === "copy");
-      const runTitle = deriveCanvasRunTitle(state.name, items, copyNodes, state.assistantPrompt);
-      if (runTitle && isPlaceholderCanvasTitle(state.name)) {
+      const curPromptSig = canvasItemsPromptSig(items);
+      const runBaseName = (state.nameManual || (state.autoTitlePromptSig && curPromptSig === state.autoTitlePromptSig))
+        ? state.name
+        : "";
+      const runTitle = deriveCanvasRunTitle(runBaseName, items, copyNodes, runBaseName ? state.assistantPrompt : "");
+      if (runTitle && (!state.nameManual || isPlaceholderCanvasTitle(state.name))) {
         state.name = runTitle;
+        state.nameManual = false;
+        state.autoTitlePromptSig = curPromptSig;
         updateStatusAndSummaries();
       }
       const res = await api("POST", "/api/generate", {
@@ -3527,6 +3558,8 @@ export async function renderCanvas(host, ctx, params = {}) {
           style: { flexShrink: "0" },
           onClick: () => {
             state.name = tpl.name;
+            state.nameManual = false;
+            state.autoTitlePromptSig = "";
             state.graph = ensurePostNode(normalizeGraphData(data, catalog, recipes));
             if (state.activePanel === "assistant") state.activePanel = "";
             closeModal();

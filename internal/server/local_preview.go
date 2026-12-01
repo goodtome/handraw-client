@@ -62,6 +62,24 @@ func serveLocalPreview(w http.ResponseWriter, clean string, st os.FileInfo, reqW
 	if err != nil {
 		return false
 	}
+	// Fast path (#257): already-compressed small JPEG/WebP files within maxEdge
+	// need no CPU decode/re-encode.
+	if len(raw) <= 350<<10 {
+		if cfg, fmtName, cErr := image.DecodeConfig(bytes.NewReader(raw)); cErr == nil &&
+			(fmtName == "jpeg" || fmtName == "webp") &&
+			cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= maxEdge && cfg.Height <= maxEdge {
+			ct := "image/jpeg"
+			if fmtName == "webp" {
+				ct = "image/webp"
+			}
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Cache-Control", "private, max-age=604800, immutable")
+			w.Header().Set("X-Handraw-Preview-MaxEdge", strconv.Itoa(maxEdge))
+			w.Header().Set("X-Handraw-Cache", "direct")
+			_, _ = w.Write(raw)
+			return true
+		}
+	}
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return false
@@ -91,7 +109,8 @@ func serveLocalPreview(w http.ResponseWriter, clean string, st os.FileInfo, reqW
 	var encoded bytes.Buffer
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	draw.Draw(dst, dst.Bounds(), &image.Uniform{C: color.White}, image.Point{}, draw.Src)
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
+	// BiLinear is ~5-6x faster than CatmullRom in pure Go while staying crisp for JPEG previews (#257).
+	draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
 	if err := jpeg.Encode(&encoded, dst, &jpeg.Options{Quality: 82}); err != nil {
 		return false
 	}
@@ -121,7 +140,7 @@ func serveLocalPreview(w http.ResponseWriter, clean string, st os.FileInfo, reqW
 
 func writeLocalPreviewBytes(w http.ResponseWriter, data []byte, maxEdge int, cacheStatus string) {
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=604800, immutable")
 	w.Header().Set("X-Handraw-Preview-MaxEdge", strconv.Itoa(maxEdge))
 	w.Header().Set("X-Handraw-Cache", cacheStatus)
 	_, _ = w.Write(data)

@@ -126,7 +126,7 @@ async function drawLocal(stage, ctx, root) {
     items.forEach((run) => {
       const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
       const im = doneImgs[0];
-      const src = versionedLocalImg(im.thumb || im.path);
+      const src = versionedLocalImg(im.thumb || im.path, state.imgRev, 480);
       let runMeta = {};
       try { runMeta = typeof run.meta === "string" ? JSON.parse(run.meta) : (run.meta || {}); } catch {}
       const isDirectCard = Boolean(runMeta.directPrompt);

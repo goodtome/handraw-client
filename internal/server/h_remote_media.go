@@ -18,9 +18,17 @@ import (
 )
 
 const (
-	remoteImgTTL      = 24 * time.Hour
-	maxRemoteImgBytes = 15 << 20
+	remoteImgTTL       = 30 * 24 * time.Hour // static /images/, /uploads/, /generated/ previews (#257)
+	remoteAvatarImgTTL = 24 * time.Hour
+	maxRemoteImgBytes  = 15 << 20
 )
+
+func remoteImageCachePolicy(targetURL string) (time.Duration, string) {
+	if u, err := url.Parse(targetURL); err == nil && strings.HasPrefix(u.Path, "/avatars/") {
+		return remoteAvatarImgTTL, "private, max-age=86400"
+	}
+	return remoteImgTTL, "private, max-age=604800, immutable"
+}
 
 var allowedRemoteThumbWidths = []int{48, 96, 160, 240, 320, 480, 640, 960}
 
@@ -137,15 +145,28 @@ func (s *Server) fileRemote(w http.ResponseWriter, r *http.Request) {
 	s.serveCachedRemoteURL(w, r, targetURL)
 }
 
-// serveCachedRemoteURL serves targetURL from the local 24h thumbnail disk cache
-// or lazily fetches it via bounded concurrency + singleflight + 429 retry (#192, #242).
+// serveCachedRemoteURL serves targetURL from the local thumbnail disk cache
+// (stale-while-revalidate when expired so cached thumbnails never stall UI
+// switches) or lazily fetches it via bounded concurrency + singleflight (#192, #242, #257).
 func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, targetURL string) {
 	sum := sha256.Sum256([]byte(targetURL))
 	key := hex.EncodeToString(sum[:])
 	cachePath := filepath.Join(appdir.Cache(), "remote-img", key[:2], key+".img")
+	ttl, cacheControl := remoteImageCachePolicy(targetURL)
 
-	if st, err := os.Stat(cachePath); err == nil && time.Since(st.ModTime()) < remoteImgTTL && serveCachedRemoteImage(w, cachePath, "hit", "private, max-age=86400") {
-		return
+	if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 {
+		if time.Since(st.ModTime()) < ttl {
+			if serveCachedRemoteImage(w, cachePath, "hit", cacheControl) {
+				return
+			}
+		} else if serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=3600") {
+			// Stale-while-revalidate: serve local disk cache immediately and refresh
+			// asynchronously in the background without blocking page render (#257).
+			if s.Site != nil {
+				go s.refreshCachedRemoteURL(cachePath, targetURL)
+			}
+			return
+		}
 	}
 
 	if s.Site == nil {
@@ -188,6 +209,38 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 
+	writeCachedRemoteImage(cachePath, data)
+
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Set("X-Handraw-Cache", "miss")
+	_, _ = w.Write(data)
+}
+
+func (s *Server) refreshCachedRemoteURL(cachePath, targetURL string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	fetcher := s.packImg
+	if fetcher == nil {
+		fetcher = newPackImageFetcher(4)
+	}
+	data, ct, err := fetcher.fetch(ctx, "remote:"+targetURL, func(fctx context.Context) ([]byte, string, error) {
+		return s.Site.Fetch(fctx, targetURL)
+	})
+	if err != nil || len(data) == 0 || len(data) > maxRemoteImgBytes {
+		return
+	}
+	detected := detectRemoteImageMIME(data)
+	if ct == "" || !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		ct = detected
+	}
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		return
+	}
+	writeCachedRemoteImage(cachePath, data)
+}
+
+func writeCachedRemoteImage(cachePath string, data []byte) {
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err == nil {
 		if tmpFile, tErr := os.CreateTemp(filepath.Dir(cachePath), ".img-*.tmp"); tErr == nil {
 			tmpPath := tmpFile.Name()
@@ -202,11 +255,6 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 			}
 		}
 	}
-
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "private, max-age=86400")
-	w.Header().Set("X-Handraw-Cache", "miss")
-	_, _ = w.Write(data)
 }
 
 func serveCachedRemoteImage(w http.ResponseWriter, path, status, cacheControl string) bool {

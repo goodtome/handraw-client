@@ -202,6 +202,23 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 				return snap
 			}
 		}
+		// Stale-while-revalidate (#257): if an exact persisted snapshot exists in
+		// SQLite KV for this auth state, return it immediately (<2ms) instead of
+		// stalling tab switches for up to 6s, and refresh in the background.
+		if s.DB != nil {
+			var persisted communityCatalogSnapshot
+			if err := s.DB.GetKV(kvKey, &persisted); err == nil && (len(persisted.Styles) > 0 || len(persisted.Layouts) > 0) {
+				if b, mErr := json.Marshal(persisted); mErr == nil {
+					s.setMarketCache(cacheKey, b)
+				}
+				go func() {
+					bgCtx, bgCancel := context.WithTimeout(context.Background(), 8*time.Second)
+					defer bgCancel()
+					_ = s.communityCatalog(bgCtx, true)
+				}()
+				return persisted
+			}
+		}
 	}
 
 	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)

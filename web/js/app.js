@@ -1,4 +1,4 @@
-import { api, clear, closeModal, connectEvents, el, getToken, installDialogLightDismiss, money, onEvent, openURL, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
+import { api, clear, closeModal, connectEvents, el, getToken, installDialogLightDismiss, invalidateApiCache, money, onEvent, openURL, reportClientError, setColorScheme, setToken, showModal, toast } from "./api.js";
 import { economySyncHint, formatEconomyPillText, formatYuanMicros, parseEconomy } from "./economy.js";
 import { openAutoPublishOnboardingDialog, startAutoShareTopbarSync } from "./autoshare.js";
 import { initPalette } from "./palette.js";
@@ -368,6 +368,7 @@ async function start() {
 
   const PADDED_VIEWS = new Set(["home", "atlas", "works", "inspirations", "plugins", "settings"]);
   let navSeq = 0;
+  let navLoadingTimer = null;
 
   async function go(view, params = {}) {
     const myNavSeq = ++navSeq;
@@ -395,26 +396,59 @@ async function start() {
       window.__handrawLastTrackedView = viewKind;
       api("POST", "/api/telemetry/event", { event: "client_tab_view", props: { tab: viewKind } }).catch(() => {});
     }
-    main.dataset.view = viewKind;
-    main.classList.toggle("is-padded-view", PADDED_VIEWS.has(viewKind));
-    clear(main);
+
+    // #257: double-buffered connected staging pane keeps the previous view visible
+    // while the next view finishes its initial data fetch, eliminating blank flashes.
+    const hasExisting = main.children.length > 0;
+    const isPadded = PADDED_VIEWS.has(viewKind);
+    const nextPane = el("div", {
+      class: "view-pane" + (isPadded ? " is-padded" : "") + (hasExisting ? " is-staging" : ""),
+      dataset: { view: viewKind },
+    });
+    main.appendChild(nextPane);
+
+    clearTimeout(navLoadingTimer);
+    if (hasExisting) {
+      navLoadingTimer = setTimeout(() => {
+        if (navSeq === myNavSeq) main.classList.add("is-nav-loading");
+      }, 120);
+    }
+
+    const commitPane = () => {
+      if (navSeq !== myNavSeq) {
+        nextPane.remove();
+        return false;
+      }
+      clearTimeout(navLoadingTimer);
+      main.classList.remove("is-nav-loading");
+      main.dataset.view = viewKind;
+      main.classList.remove("is-padded-view");
+      for (const child of Array.from(main.children)) {
+        if (child !== nextPane) child.remove();
+      }
+      nextPane.classList.remove("is-staging");
+      main.scrollTop = 0;
+      return true;
+    };
 
     if (currentView.startsWith("dsh:")) {
       const pid = currentView.slice(4);
       const plugRes = await api("GET", "/api/plugins").catch(() => ({ community: [] }));
-      if (navSeq !== myNavSeq) return;
+      if (navSeq !== myNavSeq) { nextPane.remove(); return; }
       const rawComm = (plugRes.community || []).find((x) => x.id === pid && x.kind === "dsh");
       if (rawComm && rawComm.dsh?.compat === "unsupported") {
         const why = (rawComm.dsh.compatReasons || []).join("；");
-        main.appendChild(el("div", { class: "card col", style: { margin: "14px", gap: "8px" } },
+        nextPane.appendChild(el("div", { class: "card col", style: { margin: "14px", gap: "8px" } },
           el("strong", null, `「${rawComm.name || rawComm.id}」需要完整 DSH 运行时`),
           el("p", { class: "muted", style: { margin: 0 } }, why || "该插件依赖完整 DeepSeek Harness 会话/工作区引擎，手绘风内置兼容层无法启动其后端服务。")
         ));
+        commitPane();
         return;
       }
       const comm = rawComm && rawComm.enabled ? rawComm : null;
       if (!comm) {
-        main.appendChild(el("div", { class: "card muted", style: { margin: "14px" } }, "该 DSH 插件未启用或不存在。请先在侧栏「插件」中启用。"));
+        nextPane.appendChild(el("div", { class: "card muted", style: { margin: "14px" } }, "该 DSH 插件未启用或不存在。请先在侧栏「插件」中启用。"));
+        commitPane();
         return;
       }
       const titleEl = el("h1", { class: "page-title" }, comm.name || comm.id);
@@ -436,7 +470,7 @@ async function start() {
           display: "block",
         },
       });
-      main.appendChild(el("div", { class: "page-head plugin-host-head" },
+      nextPane.appendChild(el("div", { class: "page-head plugin-host-head" },
         titleEl,
         el("div", { class: "row" },
           el("span", { class: "badge badge-accent" }, "DSH 兼容插件"),
@@ -444,40 +478,45 @@ async function start() {
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { frame.src = frame.src; } }, "刷新")
         )
       ));
-      main.appendChild(frame);
+      nextPane.appendChild(frame);
+      commitPane();
       return;
     }
 
     if (currentView.startsWith("plugin:")) {
       const [, pid, idxStr] = currentView.split(":");
       const plugRes = await api("GET", "/api/plugins").catch(() => ({ community: [] }));
-      if (navSeq !== myNavSeq) return;
+      if (navSeq !== myNavSeq) { nextPane.remove(); return; }
       const comm = (plugRes.community || []).find((x) => x.id === pid && x.enabled);
       const panel = idxStr === "page" ? comm?.page : comm?.panels?.[Number(idxStr || 0)];
       if (!comm || !panel) {
-        main.appendChild(el("div", { class: "card muted", style: { margin: "14px" } }, "该社区插件未启用或面板不存在。"));
+        nextPane.appendChild(el("div", { class: "card muted", style: { margin: "14px" } }, "该社区插件未启用或面板不存在。"));
+        commitPane();
         return;
       }
-      main.appendChild(el("div", { class: "page-head plugin-host-head" },
+      nextPane.appendChild(el("div", { class: "page-head plugin-host-head" },
         el("h1", { class: "page-title" }, `${comm.name} · ${panel.title || "扩展页面"}`),
         el("span", { class: "badge" }, "沙箱插件")
       ));
       const frameWrap = el("div", { style: { flex: "1 1 auto", minHeight: "0", display: "flex", flexDirection: "column" } }, mountPluginFrame(comm.id, panel.file, { view: currentView }));
-      main.appendChild(frameWrap);
+      nextPane.appendChild(frameWrap);
+      commitPane();
       return;
     }
 
     const renderer = VIEWS[currentView] || renderHome;
     try {
-      await renderer(main, ctx, currentParams);
+      await renderer(nextPane, ctx, currentParams);
+      commitPane();
     } catch (e) {
-      if (navSeq !== myNavSeq) return;
-      clear(main);
-      main.appendChild(el("div", { class: "card col" },
+      if (navSeq !== myNavSeq) { nextPane.remove(); return; }
+      clear(nextPane);
+      nextPane.appendChild(el("div", { class: "card col" },
         el("strong", null, "页面加载遇到问题"),
         el("span", { class: "muted" }, e.message || String(e)),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => go(currentView, currentParams) }, "重试")
       ));
+      commitPane();
     }
   }
 
@@ -977,13 +1016,25 @@ async function start() {
       refreshTopbar();
     }
     if (msg.type === "plugins") {
+      invalidateApiCache(["/api/plugins"]);
       refreshNav();
     }
-    if (msg.type === "galleries" && currentView === "atlas") {
-      go("atlas", currentParams);
+    if (msg.type === "resources_changed" || msg.type === "pack" || msg.type === "resource_published") {
+      invalidateApiCache(["/api/resources/", "/api/mine/"]);
     }
-    if (msg.type === "settings" && msg.data?.theme) {
-      setColorScheme(msg.data.theme);
+    if (msg.type === "recipes") {
+      invalidateApiCache(["/api/mine/recipes"]);
+    }
+    if (msg.type === "account" || msg.type === "balance") {
+      invalidateApiCache(["/api/resources/", "/api/models", "/api/mine/"]);
+    }
+    if (msg.type === "galleries") {
+      invalidateApiCache(["/api/galleries"]);
+      if (currentView === "atlas") go("atlas", currentParams);
+    }
+    if (msg.type === "settings") {
+      invalidateApiCache(["/api/settings", "/api/models"]);
+      if (msg.data?.theme) setColorScheme(msg.data.theme);
     }
   });
 

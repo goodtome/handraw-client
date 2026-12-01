@@ -14,6 +14,51 @@ export function setToken(t) {
   if (t) token = t;
 }
 
+// #257: same-origin <img> requests already carry the HttpOnly=false "hw" cookie
+// set on index.html/quick.html, so omitting the per-launch random "&t=" query
+// keeps media URLs identical across restarts and preserves WebView2's HTTP cache.
+function mediaTokenQuery() {
+  const tok = getToken();
+  if (!tok) return "";
+  if (typeof document !== "undefined" && readCookie("hw") === tok) return "";
+  return "&t=" + encodeURIComponent(tok);
+}
+
+const CACHEABLE_GET_PREFIXES = [
+  "/api/resources/summary",
+  "/api/resources/styles",
+  "/api/resources/layouts",
+  "/api/resources/colors",
+  "/api/resources/tones",
+  "/api/galleries",
+  "/api/models",
+  "/api/plugins",
+  "/api/settings",
+  "/api/mine/recipes",
+  "/api/mine/styles",
+  "/api/mine/layouts",
+];
+const API_GET_CACHE_TTL_MS = 45000;
+const apiGetCache = new Map();
+const apiGetInFlight = new Map();
+
+function isCacheableGetPath(path) {
+  const clean = String(path || "").split("?")[0];
+  return CACHEABLE_GET_PREFIXES.includes(clean);
+}
+
+export function invalidateApiCache(prefixes = null) {
+  if (!prefixes || !prefixes.length) {
+    apiGetCache.clear();
+    return;
+  }
+  for (const key of Array.from(apiGetCache.keys())) {
+    if (prefixes.some((p) => key.startsWith(p))) {
+      apiGetCache.delete(key);
+    }
+  }
+}
+
 let feErrorSentCount = 0;
 
 export function reportClientError(payload = {}) {
@@ -67,77 +112,109 @@ if (typeof window !== "undefined") {
 }
 
 export async function api(method, path, body) {
-  const opts = {
-    method,
-    headers: { "X-Handraw-Token": getToken() },
-  };
-  if (body !== undefined && body !== null) {
-    if (body instanceof FormData) {
-      opts.body = body;
-    } else {
-      opts.headers["Content-Type"] = "application/json";
-      opts.body = JSON.stringify(body);
+  const upperMethod = String(method || "GET").toUpperCase();
+  const isMutation = upperMethod !== "GET" && upperMethod !== "HEAD";
+  if (isMutation) {
+    invalidateApiCache();
+  }
+  const canCache = upperMethod === "GET" && isCacheableGetPath(path);
+  if (canCache) {
+    const hit = apiGetCache.get(path);
+    if (hit && Date.now() - hit.at < API_GET_CACHE_TTL_MS) {
+      return cloneData(hit.data);
+    }
+    if (apiGetInFlight.has(path)) {
+      return cloneData(await apiGetInFlight.get(path));
     }
   }
-  const cleanPath = String(path || "").split("?")[0];
-  let resp;
-  try {
-    resp = await fetch(path, opts);
-  } catch (netErr) {
-    if (!isPageUnloading && netErr?.name !== "AbortError" && !cleanPath.startsWith("/api/telemetry")) {
-      // Delay briefly so window quit / restart / OS sleep bursts do not emit
-      // spurious loopback "Failed to fetch" error floods (#202).
-      const msg = netErr?.message || "Network request failed";
-      setTimeout(() => {
-        if (isPageUnloading || document.visibilityState === "hidden" || navigator.onLine === false) return;
-        reportClientError({
-          category: "api_network",
-          severity: "warn",
-          route: `${method} ${cleanPath}`,
-          message: msg,
-        });
-      }, 300);
-    }
-    throw netErr;
-  }
-  const txt = await resp.text();
-  let data = null;
-  try {
-    data = txt ? JSON.parse(txt) : null;
-  } catch {
-    data = { error: txt };
-  }
-  if (!resp.ok) {
-    const err = new Error((data && data.error) || `请求失败（${resp.status}）`);
-    err.status = resp.status;
-    err.code = data && data.code;
-    err.data = data;
-    err.conflictTarget = data && data.conflictTarget;
-    if (!cleanPath.startsWith("/api/telemetry")) {
-      if (resp.status >= 500) {
-        reportClientError({
-          category: "api_5xx",
-          severity: "error",
-          route: `${method} ${cleanPath}`,
-          status: resp.status,
-          message: err.message,
-        });
-      } else if (
-        (resp.status === 403 || (resp.status === 404 && method !== "GET")) &&
-        !EXPECTED_4XX_CODES.has(String(err.code || ""))
-      ) {
-        reportClientError({
-          category: "api_protocol_4xx",
-          severity: "warn",
-          route: `${method} ${cleanPath}`,
-          status: resp.status,
-          message: err.message,
-        });
+
+  const runFetch = async () => {
+    const opts = {
+      method: upperMethod,
+      headers: { "X-Handraw-Token": getToken() },
+    };
+    if (body !== undefined && body !== null) {
+      if (body instanceof FormData) {
+        opts.body = body;
+      } else {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
       }
     }
-    throw err;
+    const cleanPath = String(path || "").split("?")[0];
+    let resp;
+    try {
+      resp = await fetch(path, opts);
+    } catch (netErr) {
+      if (!isPageUnloading && netErr?.name !== "AbortError" && !cleanPath.startsWith("/api/telemetry")) {
+        // Delay briefly so window quit / restart / OS sleep bursts do not emit
+        // spurious loopback "Failed to fetch" error floods (#202).
+        const msg = netErr?.message || "Network request failed";
+        setTimeout(() => {
+          if (isPageUnloading || document.visibilityState === "hidden" || navigator.onLine === false) return;
+          reportClientError({
+            category: "api_network",
+            severity: "warn",
+            route: `${upperMethod} ${cleanPath}`,
+            message: msg,
+          });
+        }, 300);
+      }
+      throw netErr;
+    }
+    const txt = await resp.text();
+    let data = null;
+    try {
+      data = txt ? JSON.parse(txt) : null;
+    } catch {
+      data = { error: txt };
+    }
+    if (!resp.ok) {
+      const err = new Error((data && data.error) || `请求失败（${resp.status}）`);
+      err.status = resp.status;
+      err.code = data && data.code;
+      err.data = data;
+      err.conflictTarget = data && data.conflictTarget;
+      if (!cleanPath.startsWith("/api/telemetry")) {
+        if (resp.status >= 500) {
+          reportClientError({
+            category: "api_5xx",
+            severity: "error",
+            route: `${upperMethod} ${cleanPath}`,
+            status: resp.status,
+            message: err.message,
+          });
+        } else if (
+          (resp.status === 403 || (resp.status === 404 && upperMethod !== "GET")) &&
+          !EXPECTED_4XX_CODES.has(String(err.code || ""))
+        ) {
+          reportClientError({
+            category: "api_protocol_4xx",
+            severity: "warn",
+            route: `${upperMethod} ${cleanPath}`,
+            status: resp.status,
+            message: err.message,
+          });
+        }
+      }
+      throw err;
+    }
+    if (canCache) {
+      apiGetCache.set(path, { at: Date.now(), data });
+    }
+    return data;
+  };
+
+  if (!canCache) {
+    return runFetch();
   }
-  return data;
+  const p = runFetch();
+  apiGetInFlight.set(path, p);
+  try {
+    return cloneData(await p);
+  } finally {
+    if (apiGetInFlight.get(path) === p) apiGetInFlight.delete(path);
+  }
 }
 
 export function el(tag, attrs, ...children) {
@@ -196,7 +273,7 @@ export function localRawImg(p) {
   if (!p) return "/img/logo.svg";
   if (p.startsWith("/files/") || p.startsWith("http") || p.startsWith("data:")) return p;
   if (p.startsWith("images/")) return packImg(p);
-  return "/files/local?p=" + encodeURIComponent(p) + "&t=" + encodeURIComponent(getToken());
+  return "/files/local?p=" + encodeURIComponent(p) + mediaTokenQuery();
 }
 
 export function localImg(p, width = MAX_DISPLAY_IMAGE_WIDTH) {
@@ -204,7 +281,7 @@ export function localImg(p, width = MAX_DISPLAY_IMAGE_WIDTH) {
   if (p.startsWith("/files/") || p.startsWith("http") || p.startsWith("data:")) return p;
   const w = clampDisplayImageWidth(width, MAX_DISPLAY_IMAGE_WIDTH);
   if (p.startsWith("images/")) return packImg(p, Math.min(480, w));
-  return "/files/local?p=" + encodeURIComponent(p) + "&w=" + encodeURIComponent(w) + "&t=" + encodeURIComponent(getToken());
+  return "/files/local?p=" + encodeURIComponent(p) + "&w=" + encodeURIComponent(w) + mediaTokenQuery();
 }
 
 export function galleryImg(url, width = 480) {
@@ -215,12 +292,16 @@ export function galleryImg(url, width = 480) {
   if (url.startsWith("/files/remote")) {
     let out = url.replace(/([?&]w=)\d+/i, (_, pfx) => pfx + w);
     if (!/[?&]w=/.test(out)) out += (out.includes("?") ? "&" : "?") + "w=" + encodeURIComponent(w);
-    if (!/[?&]t=/.test(out)) out += (out.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(getToken());
+    if (!/[?&]t=/.test(out)) {
+      const tq = mediaTokenQuery();
+      if (tq) out += (out.includes("?") ? tq : "?" + tq.slice(1));
+    }
     return out;
   }
   if (url.startsWith("/api/galleries/")) {
-    const sep = url.includes("?") ? "&" : "?";
-    return url + sep + "t=" + encodeURIComponent(getToken());
+    const tq = mediaTokenQuery();
+    if (!tq) return url;
+    return url + (url.includes("?") ? tq : "?" + tq.slice(1));
   }
   if (/^\/(?:images|uploads|generated|avatars)\//.test(url)) return remoteThumb(url, w);
   if (url.startsWith("/")) return url;
@@ -259,7 +340,7 @@ export function remoteThumb(src, width = 480, siteBase = "") {
   if (!isRel && !isProxiedSiteImageURL(full, siteBase)) {
     return full;
   }
-  return `/files/remote?url=${encodeURIComponent(full)}&w=${encodeURIComponent(w)}&t=${encodeURIComponent(getToken())}`;
+  return `/files/remote?url=${encodeURIComponent(full)}&w=${encodeURIComponent(w)}${mediaTokenQuery()}`;
 }
 
 // toWebp encodes an image as a WebP data URL for sharing (docs/sharing-v2.md:

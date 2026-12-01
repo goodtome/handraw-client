@@ -2,6 +2,12 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.26 (2026-12-01)
+
+### Fixes
+- **Canvas AI 6-image series no longer explodes into 36 duplicate images (#251)**: updated the canvas assistant prompt schema and added multi-image series normalization so equal-length parallel fields (e.g. 6 prompts + 6 texts/layouts) and equal-length upstream parameter nodes switch from `cartesian` to `zip`, constant repeated arrays collapse to 1 item, accidental `output.repeat > 1` resets to `1`, and duplicate edges are removed (explicit matrix comparison requests remain `cartesian`). Added frontend edge deduplication, planned-count toast, and a pre-run duplicate/large-batch confirmation dialog with one-click deduplication.
+- **Canvas refreshes series title when AI designs a new workflow in the same canvas (#252)**: tracks user-edited vs auto-assigned canvas titles with prompt signatures so running AI Assistant again in the same canvas always updates the canvas and generated series title to match the new workflow (while preserving manually edited titles).
+
 ## v0.6.25 (2026-12-01)
 
 ### Features

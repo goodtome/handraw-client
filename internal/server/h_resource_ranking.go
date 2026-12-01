@@ -15,7 +15,7 @@ import (
 // and recent engagement, and uses it for its own channel and pickers. The
 // client proxies the same endpoint so its picker matches the website.
 const (
-	resourceRankingCacheKey = "resource_ranking_v1:"
+	resourceRankingCacheKey = "resource_ranking_v2:"
 	resourceRankingTTL      = 5 * time.Minute
 	resourceRankingStaleTTL = 24 * time.Hour
 )
@@ -27,6 +27,9 @@ type resourceRanking struct {
 	Order   []string                   `json:"order"`
 	Quality map[string]json.RawMessage `json:"quality,omitempty"`
 	Stale   bool                       `json:"stale,omitempty"`
+	// Plan is the website's daily ranking plan (handraw-web#651); the client
+	// arranges it per signed-in user and does not forward it to the page.
+	Plan json.RawMessage `json:"plan,omitempty"`
 }
 
 func normalizeRankingKind(raw string) string {
@@ -75,5 +78,9 @@ func (s *Server) resourceRanking(ctx context.Context, kind string, force bool) r
 
 func (s *Server) resRanking(w http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
-	return s.resourceRanking(r.Context(), q.Get("kind"), q.Get("refresh") == "1"), nil
+	rk := s.resourceRanking(r.Context(), q.Get("kind"), q.Get("refresh") == "1")
+	// Same order as the website shows this user today; stable across refreshes (#247).
+	rk.Order = s.viewerRankingOrder(rk)
+	rk.Plan = nil
+	return rk, nil
 }

@@ -44,7 +44,7 @@
 ---
 
 ## 三、公开目录、社区收费画风/图型与统一推荐排序
-- `GET /api/v1/resources/ranking?kind=style|layout`（公开，不带 Token，ETag + CDN 缓存）：与网页频道一致的画风/图型推荐排序与质量徽章（客户端本地缓存 5 分钟，24 小时离线兜底）。
+- `GET /api/v1/resources/ranking?kind=style|layout`（公开，不带 Token，ETag + CDN 缓存）：与网页频道一致的画风/图型推荐排序与质量徽章（客户端本地缓存 5 分钟，24 小时离线兜底）。响应里的 `plan` 是当日（北京时间）冻结的排序计划；客户端登录后以 `日期|类型|用户名小写` 为种子在本地排列（与网站同一算法，见 `internal/server/ranking_plan.go`），同一天刷新不变（handraw-web#651）。
 - `GET /api/v1/community/resources?kind=style|layout`（公开；带 Token 附带 `unlocked` / `isMine`）：社区共享与独家画风/图型列表（`promptHidden: true`, `siteModelOnly: true`，绝无明文提示词）。
 - `POST /api/v1/community/resources/{code}/unlock` 或 `POST /api/unlocks`（`studio`）：积分解锁收费画风/图型/作品/灵感。
 - `GET /api/resources/{code}`（公开 / `library`）：单个资源元数据与权限。

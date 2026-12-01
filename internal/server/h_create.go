@@ -1973,38 +1973,8 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 	if err != nil {
 		return nil, err
 	}
-	canvasPromptSchema := `根据用户需求「%s」生成手绘风节点画布 v2 工作流 JSON（严格只输出 JSON）：
-{
-  "title": "简短画布主题名（6-18字，不要写未命名画布）",
-  "nodes": [
-    {"id":"params","type":"parameters","mode":"cartesian","x":36,"y":36,"fieldOrder":["prompt","style1","layout","ratio","mode"],"fields":{"prompt":["完整的单张画面主题描述（画面主体、氛围与构图细节写在同一条里）"],"style1":["FA-001"],"layout":["SC-008"],"ratio":["3:4"],"mode":["graphic-text"]}},
-    {"id":"output","type":"output","mode":"cartesian","repeat":1,"resolution":"1k","x":500,"y":36}
-  ],
-  "edges": [
-    {"id":"e1","from":"params","to":"output"}
-  ]
-}
-重要出图数量与配对规则（必须严格遵守，严禁产生多余重复图）：
-1. fields.prompt 是「图片清单数组」：数组里每 1 条元素都会生成 1 张独立图片（例如 6 张图 = prompt 放 6 条）。
-2. 严禁把同一张图的「画面主体 / 构图留白 / 配色光影」拆分成多条 prompt，且写 prompt（主题）时绝对不要把画风考虑进去（绝不为迎合画风而改变主题题材）！同一张图的全部主题描述必须保留在 1 条完整的 prompt 中。
-3. 单图优先：当用户说「做一张图 / 画1张 / 单张 / 一张海报」或只描述了一张完整画面、没有要求「多张 / 系列 / 套图 / 组图 / 多页图文 / 分段输出图片 / 多个版本 / 对比不同画风」时，fields.prompt 必须严格只有 1 条完整提示词，style1/layout/ratio/mode 也各只放 1 项，且 output.repeat = 1（总预计输出 = 1 张）。
-4. 多图/系列/分段拆图场景（如小红书 4-6 张图）：
-   - 若只变化 prompt，保持 style1/layout/ratio/mode 各只放 1 项（不要把相同的 style1 重复放 6 份！），此时 6 条 prompt × 1 项画风 = 6 张图。
-   - 若同时为每张图分别指定了对应的 text（画面文字）或 layout（图型），必须把 parameters（或 combine/output）的 mode 设为 "zip"（按顺序一一配对），并确保多项数组长度完全一致（例如 6 条 prompt 配 6 条 text + mode:"zip" = 6 张图，绝不能用 "cartesian" 导致 6×6=36 张！）。
-   - 仅当用户明确要求「画风对比 / 比例横评 / 多维组合矩阵」时，才允许在多个维度放多项并使用 mode:"cartesian"。
-   - output.repeat 必须设为 1！绝不要把用户要的总张数（例如 6 张）填到 repeat 里（否则会变成 6×6=36 张重复图）。
-5. 节点精简：仅当用户提到小红书、发笔记、配图和文案一起出、写标题/正文/标签时，才添加 copy 节点与 post 节点；普通单图/纯出图只需 parameters + output（需要垫图/参考图时再加 reference）。
-
-节点类型支持：
-- parameters(多参数卡，fields 支持 prompt|text|style1|layout|ratio|colors|tones|moods|mode|refs)
-- reference(参考图节点，仅当用户提到参考图/角色一致性/换装/垫图时添加)
-- parameter(单项参数)
-- combine(参数组合)
-- output(批量出图)
-- copy(社媒文案生成节点，platform 支持 xiaohongshu|wechat|douyin|moments；需要文案时将上游参数同时连向 output 和 copy)
-- post(笔记汇聚节点，不调用模型；有 copy 节点时添加，把 output 与 copy 都连向 post，组成可预览、导出的图文笔记)`
 	buildWithHarness := func() (map[string]any, error) {
-		ask := fmt.Sprintf(canvasPromptSchema, body.Prompt)
+		ask := s.buildCanvasAssistantPrompt(r.Context(), body.Prompt)
 		res, err := s.callHarnessText(r.Context(), route, []providers.ChatMessage{{Role: "user", Content: ask}}, true)
 		if err != nil {
 			return nil, err
@@ -2015,7 +1985,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		g["source"] = "harness"
 		g["harness"] = route.Harness.ID
-		return normalizeCanvasAssistantResponse(body.Prompt, g), nil
+		return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, normalizeCanvasAssistantResponse(body.Prompt, g)), nil
 	}
 	buildWithSite := func() (map[string]any, error) {
 		req := map[string]any{"prompt": body.Prompt}
@@ -2023,7 +1993,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 		if err != nil {
 			var ae *site.APIError
 			if errors.As(err, &ae) && (ae.Status == 404 || ae.Status == 403) {
-				ask := fmt.Sprintf(canvasPromptSchema, body.Prompt)
+				ask := s.buildCanvasAssistantPrompt(r.Context(), body.Prompt)
 				aiRes, aiErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 					Capability:   "text",
 					Messages:     []providers.ChatMessage{{Role: "user", Content: ask}},
@@ -2038,14 +2008,14 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 					return nil, bad("官方文字服务返回的画布 JSON 无法解析")
 				}
 				g["source"] = "site"
-				return normalizeCanvasAssistantResponse(body.Prompt, g), nil
+				return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, normalizeCanvasAssistantResponse(body.Prompt, g)), nil
 			}
 			return nil, err
 		}
-		return normalizeCanvasAssistantResponse(body.Prompt, map[string]any{"raw": raw, "source": "site"}), nil
+		return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, normalizeCanvasAssistantResponse(body.Prompt, map[string]any{"raw": raw, "source": "site"})), nil
 	}
 	buildWithProvider := func(tp settings.Provider, model string) (map[string]any, error) {
-		ask := fmt.Sprintf(canvasPromptSchema, body.Prompt)
+		ask := s.buildCanvasAssistantPrompt(r.Context(), body.Prompt)
 		reply, err := providers.Chat(r.Context(), tp, model, []providers.ChatMessage{{Role: "user", Content: ask}}, true)
 		if err != nil {
 			return nil, err
@@ -2055,7 +2025,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 			return nil, bad("自定义文本模型返回的画布 JSON 无法解析")
 		}
 		g["source"] = "provider"
-		return normalizeCanvasAssistantResponse(body.Prompt, g), nil
+		return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, normalizeCanvasAssistantResponse(body.Prompt, g)), nil
 	}
 	switch route.Mode {
 	case "harness":
@@ -2080,6 +2050,15 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 		}
 	}
 	tpl := builtinTemplates()[0]
+	var localSnap communityCatalogSnapshot
+	if s.Site != nil {
+		localSnap = s.communityCatalog(r.Context(), false)
+	}
+	localRecs := recommendCanvasStylesLocally(body.Prompt, mergedCanvasStyles(s.Pack(), localSnap), 3)
+	primaryStyle := "FA-002"
+	if len(localRecs) > 0 && localRecs[0].ID != "" {
+		primaryStyle = localRecs[0].ID
+	}
 	lowPrompt := strings.ToLower(body.Prompt)
 	wantsCopy := strings.Contains(body.Prompt, "小红书") || strings.Contains(body.Prompt, "文案") || strings.Contains(body.Prompt, "种草") || strings.Contains(body.Prompt, "笔记") || strings.Contains(lowPrompt, "xhs")
 	if wantsCopy {
@@ -2111,16 +2090,17 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 				prompts = append(prompts, templates[len(templates)-1])
 			}
 		}
-		return map[string]any{
-			"source": "local",
-			"title":  extractCleanTitle(body.Prompt, 20),
+		return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, map[string]any{
+			"source":            "local",
+			"title":             extractCleanTitle(body.Prompt, 20),
+			"recommendedStyles": localRecs,
 			"nodes": []any{
 				map[string]any{
 					"id": "params", "type": "parameters", "mode": "cartesian", "x": 36, "y": 36,
 					"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
 					"fields": map[string]any{
 						"prompt": prompts,
-						"style1": []string{"FA-001"},
+						"style1": []string{primaryStyle},
 						"layout": []string{"SC-008"},
 						"ratio":  []string{"3:4"},
 						"mode":   []string{"graphic-text"},
@@ -2136,19 +2116,20 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 				map[string]any{"id": "e3", "from": "output", "to": "post1"},
 				map[string]any{"id": "e4", "from": "copy1", "to": "post1"},
 			},
-		}, nil
+		}), nil
 	}
 	if !hasMultiCanvasImageIntent(body.Prompt) {
-		return map[string]any{
-			"source": "local",
-			"title":  extractCleanTitle(body.Prompt, 20),
+		return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, map[string]any{
+			"source":            "local",
+			"title":             extractCleanTitle(body.Prompt, 20),
+			"recommendedStyles": localRecs,
 			"nodes": []any{
 				map[string]any{
 					"id": "params", "type": "parameters", "mode": "cartesian", "x": 36, "y": 36,
 					"fieldOrder": []string{"prompt", "style1", "layout", "ratio", "mode"},
 					"fields": map[string]any{
 						"prompt": []string{strings.TrimSpace(body.Prompt)},
-						"style1": []string{"FA-001"},
+						"style1": []string{primaryStyle},
 						"layout": []string{"SC-008"},
 						"ratio":  []string{"3:4"},
 						"mode":   []string{"graphic-text"},
@@ -2159,18 +2140,23 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 			"edges": []any{
 				map[string]any{"id": "e1", "from": "params", "to": "output"},
 			},
-		}, nil
+		}), nil
 	}
-	return map[string]any{
-		"source": "local",
-		"title":  extractCleanTitle(body.Prompt, 20),
+	multiStyles := []string{primaryStyle}
+	if len(localRecs) >= 2 && localRecs[1].ID != "" {
+		multiStyles = append(multiStyles, localRecs[1].ID)
+	}
+	return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, map[string]any{
+		"source":            "local",
+		"title":             extractCleanTitle(body.Prompt, 20),
+		"recommendedStyles": localRecs,
 		"nodes": []any{
 			map[string]any{"id": "n1", "type": "themes", "x": 80, "y": 140, "data": map[string]any{"label": "主题拆解", "items": []string{body.Prompt + " · 场景 1", body.Prompt + " · 场景 2", body.Prompt + " · 场景 3"}}},
-			map[string]any{"id": "n2", "type": "styles", "x": 80, "y": 320, "data": map[string]any{"label": "手绘画风", "items": []string{"FA-013", "FB-001"}}},
+			map[string]any{"id": "n2", "type": "styles", "x": 80, "y": 320, "data": map[string]any{"label": "手绘画风", "items": multiStyles}},
 			map[string]any{"id": "n3", "type": "generate", "x": 420, "y": 210, "data": map[string]any{"label": "组合生成 6 张", "count": 1}},
 		},
 		"edges": tpl.Edges[:2],
-	}, nil
+	}), nil
 }
 
 type canvasCopyRefSpec struct {

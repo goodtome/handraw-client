@@ -3546,6 +3546,198 @@ dialog.modal-picker .modal-body {
 }
 .pc-ai-chip strong { font-size: 12px; }
 .pc-ai-chip span { font-size: 11px; color: var(--ink-muted); line-height: 1.35; }
+.pc-rec-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--paper));
+}
+.pc-rec-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.pc-rec-strip-close {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 13px;
+  line-height: 1;
+  border-radius: 4px;
+}
+.pc-rec-strip-close:hover {
+  color: var(--ink);
+  background: rgba(0, 0, 0, 0.06);
+}
+.pc-rec-chips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.pc-rec-chip {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  overflow: hidden;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.pc-rec-chip:hover {
+  border-color: var(--accent);
+}
+.pc-rec-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+.pc-rec-chip-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 5px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.pc-rec-chip-main img,
+.pc-rec-chip-ph {
+  width: 24px;
+  height: 28px;
+  flex: 0 0 24px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: var(--paper-2, rgba(0, 0, 0, 0.05));
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+}
+.pc-rec-chip-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pc-rec-chip-text strong {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pc-rec-chip-text small {
+  font-size: 10px;
+  color: var(--ink-muted);
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pc-rec-chip-add {
+  flex: 0 0 20px;
+  border: none;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+.pc-rec-chip-add:hover {
+  background: var(--accent);
+  color: #fff;
+}
+.pc-rec-strip-reason {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--ink-muted);
+}
+.pc-ai-rec-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.pc-ai-rec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.pc-ai-rec-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+}
+.pc-ai-rec-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.pc-ai-rec-thumb {
+  width: 40px;
+  height: 48px;
+  flex: 0 0 40px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--paper-2, rgba(0, 0, 0, 0.05));
+  display: grid;
+  place-items: center;
+}
+.pc-ai-rec-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.pc-ai-rec-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pc-ai-rec-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.pc-ai-rec-title strong {
+  font-size: 12px;
+  line-height: 1.25;
+}
+.pc-ai-rec-reason {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-muted);
+}
+.pc-ai-rec-acts {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
 .pc-ref-mode-row {
   display: grid;
   grid-template-columns: 1fr 1fr;

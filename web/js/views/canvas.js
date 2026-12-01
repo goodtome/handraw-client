@@ -246,6 +246,36 @@ function mergeRowPieces(base, piece) {
   return next;
 }
 
+function normalizeRecommendedStyles(raw, catalog) {
+  if (!Array.isArray(raw)) return [];
+  const styles = Array.isArray(catalog?.styles) ? catalog.styles : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const id = typeof item === "string"
+      ? item.trim()
+      : String(item?.id || item?.code || item?.number || item?.style || "").trim();
+    if (!id) continue;
+    const key = id.toUpperCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const obj = styles.find((s) => String(s.number || "").toUpperCase() === key);
+    const name = (typeof item === "object" && item?.name ? String(item.name).trim() : "")
+      || (obj ? resourceName(obj) : "")
+      || id;
+    const reason = typeof item === "object" && item?.reason ? String(item.reason).trim() : "";
+    out.push({
+      id: obj?.number || id,
+      name,
+      reason,
+      image: obj?.image || "",
+      locked: Boolean(typeof item === "object" && item?.locked),
+    });
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
 function initialCandidate(field, catalog) {
   if (field === "style1") return defaultFreeStyleCode(catalog?.styles);
   if (field === "ratio") return "3:4";
@@ -497,6 +527,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     // Reset transient drag/wiring flags on view remount.
     state.connectFrom = "";
     state.assistantBusy = false;
+    if (!Array.isArray(state.assistantRecommendedStyles)) state.assistantRecommendedStyles = [];
+    if (typeof state.assistantRecBarDismissed !== "boolean") state.assistantRecBarDismissed = false;
     state.copyRunningIds = new Set();
     if (!(state.selectedOrdinals instanceof Set)) state.selectedOrdinals = new Set();
     if (!(state.activeFieldTabs instanceof Map)) state.activeFieldTabs = new Map();
@@ -529,6 +561,8 @@ export async function renderCanvas(host, ctx, params = {}) {
       assistantPrompt: "",
       assistantModelRef: modRes.sceneModels?.canvas || modRes.defaultTextModel || "",
       assistantBusy: false,
+      assistantRecommendedStyles: [],
+      assistantRecBarDismissed: false,
       copyRunningIds: new Set(),
       outputNodeId: "",
       selectedOrdinals: new Set(),
@@ -562,6 +596,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.autoTitlePromptSig = "";
     const d = typeof doc.data === "string" ? JSON.parse(doc.data) : (doc.data || {});
     state.graph = normalizeGraphData(d, catalog, recipes);
+    state.assistantRecommendedStyles = normalizeRecommendedStyles(d.recommendedStyles, catalog);
+    state.assistantRecBarDismissed = false;
     if (typeof d.panX === "number") state.panX = d.panX;
     if (typeof d.panY === "number") state.panY = d.panY;
     if (typeof d.scale === "number") state.scale = d.scale;
@@ -2266,6 +2302,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       }, "📋 套用配方"));
 
       body.appendChild(tabsBar);
+      if (hasOwn(node.fields || {}, "style1") || activeField === "style1") {
+        const recStrip = renderRecommendedStylesStrip(node, "node");
+        if (recStrip) body.appendChild(recStrip);
+      }
       if (hasOwn(node.fields || {}, activeField)) {
         body.appendChild(renderFieldEditor(node, activeField, node.fields[activeField]));
         if (order.length > 1 && activeField !== "prompt") {
@@ -2283,6 +2323,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
       if (!guidedMode) body.appendChild(buildMatchingBlock(node));
     } else if (node.type === "parameter") {
+      if (node.parameter === "style1") {
+        const recStrip = renderRecommendedStylesStrip(node, "node");
+        if (recStrip) body.appendChild(recStrip);
+      }
       body.appendChild(renderFieldEditor(node, node.parameter, node.values || (node.values = [initialCandidate(node.parameter, catalog)])));
     } else if (node.type === "combine") {
       body.appendChild(buildMatchingBlock(node));
@@ -2838,6 +2882,189 @@ export async function renderCanvas(host, ctx, params = {}) {
     guidedContainer.append(leftMain, sidebarRight);
   }
 
+  function findStyleTargetNode(preferredNode = null) {
+    if (preferredNode && (preferredNode.type === "parameters" || (preferredNode.type === "parameter" && preferredNode.parameter === "style1"))) {
+      return preferredNode;
+    }
+    return state.graph.nodes.find((n) => n.type === "parameters" && hasOwn(n.fields || {}, "style1"))
+      || state.graph.nodes.find((n) => n.type === "parameter" && n.parameter === "style1")
+      || state.graph.nodes.find((n) => n.type === "parameters")
+      || null;
+  }
+
+  function activeStyleCodesOfNode(node) {
+    const out = new Set();
+    if (!node) return out;
+    const rawList = node.type === "parameters"
+      ? (Array.isArray(node.fields?.style1) ? node.fields.style1 : [])
+      : (node.type === "parameter" && node.parameter === "style1" && Array.isArray(node.values) ? node.values : []);
+    for (const v of rawList) {
+      const code = typeof v === "object" && v ? String(v.style1 || "").trim() : String(v || "").trim();
+      if (code) out.add(code.toUpperCase());
+    }
+    return out;
+  }
+
+  function applyRecommendedStyleToCanvas(rec, mode = "replace", preferredNode = null) {
+    const target = findStyleTargetNode(preferredNode);
+    if (!target) {
+      toast("当前画布没有参数节点，请先添加参数卡");
+      return;
+    }
+    const styleId = String(rec?.id || "").trim();
+    if (!styleId) return;
+    const key = styleId.toUpperCase();
+    const label = rec?.name && rec.name !== styleId ? `${styleId} ${rec.name}` : styleId;
+
+    if (target.type === "parameters") {
+      if (!target.fields) target.fields = {};
+      if (!Array.isArray(target.fieldOrder)) target.fieldOrder = Object.keys(target.fields);
+      if (!target.fieldOrder.includes("style1")) target.fieldOrder.push("style1");
+      const cur = Array.isArray(target.fields.style1) ? [...target.fields.style1] : [];
+      if (mode === "append") {
+        const has = cur.some((v) => String(typeof v === "object" && v ? v.style1 : v).trim().toUpperCase() === key);
+        if (has) {
+          toast(`「${label}」已在当前画风方案中`);
+          return;
+        }
+        target.fields.style1 = [...cur.filter(Boolean), styleId];
+        recordEdit(true);
+        if (state.activePanel === "assistant") renderDrawer();
+        toast(`已追加对比画风：${label}（共 ${target.fields.style1.length} 种画风）`);
+        return;
+      }
+      target.fields.style1 = [styleId];
+      recordEdit(true);
+      if (state.activePanel === "assistant") renderDrawer();
+      toast(`已应用推荐画风：${label}`);
+      return;
+    }
+
+    if (target.type === "parameter" && target.parameter === "style1") {
+      const cur = Array.isArray(target.values) ? [...target.values] : [];
+      if (mode === "append") {
+        const has = cur.some((v) => String(typeof v === "object" && v ? v.style1 : v).trim().toUpperCase() === key);
+        if (has) {
+          toast(`「${label}」已在当前画风方案中`);
+          return;
+        }
+        target.values = [...cur.filter(Boolean), styleId];
+        recordEdit(true);
+        if (state.activePanel === "assistant") renderDrawer();
+        toast(`已追加对比画风：${label}（共 ${target.values.length} 种画风）`);
+        return;
+      }
+      target.values = [styleId];
+      recordEdit(true);
+      if (state.activePanel === "assistant") renderDrawer();
+      toast(`已应用推荐画风：${label}`);
+    }
+  }
+
+  function renderRecommendedStylesStrip(preferredNode = null, variant = "node") {
+    const recs = state.assistantRecommendedStyles || [];
+    if (!recs.length) return null;
+    if (variant === "node" && state.assistantRecBarDismissed) return null;
+
+    const target = findStyleTargetNode(preferredNode);
+    const activeCodes = activeStyleCodesOfNode(target);
+
+    if (variant === "drawer") {
+      return el("div", { class: "pc-ai-rec-panel" },
+        el("div", { class: "pc-ai-rec-head" },
+          el("span", { class: "studio-row-label", style: { margin: "0" } }, "✨ AI 推荐画风（点击一键切换）")
+        ),
+        el("div", { class: "pc-ai-rec-list" },
+          ...recs.map((rc) => {
+            const obj = catalog.styles.find((s) => String(s.number || "").toUpperCase() === String(rc.id || "").toUpperCase());
+            const imgPath = rc.image || obj?.image || "";
+            const displayName = rc.name || (obj ? resourceName(obj) : rc.id);
+            const isActive = activeCodes.has(String(rc.id || "").toUpperCase());
+            return el("div", { class: "pc-ai-rec-card" + (isActive ? " is-active" : "") },
+              el("div", { class: "pc-ai-rec-thumb" },
+                imgPath ? el("img", { src: packImg(imgPath), alt: displayName, loading: "lazy" }) : el("span", null, "🎨")
+              ),
+              el("div", { class: "pc-ai-rec-info" },
+                el("div", { class: "pc-ai-rec-title" },
+                  el("strong", null, `${rc.id} ${displayName}`),
+                  rc.locked ? el("span", { class: "badge badge-warn", style: { fontSize: "10px", padding: "0 5px" } }, "需解锁") : null
+                ),
+                rc.reason ? el("p", { class: "pc-ai-rec-reason" }, rc.reason) : null,
+                el("div", { class: "pc-ai-rec-acts" },
+                  el("button", {
+                    type: "button",
+                    class: "btn btn-sm" + (isActive ? " btn-primary" : ""),
+                    onClick: () => applyRecommendedStyleToCanvas(rc, "replace", target),
+                  }, isActive ? "✓ 已应用" : "应用画风"),
+                  el("button", {
+                    type: "button",
+                    class: "btn btn-sm",
+                    title: "追加到当前画风方案，用于多画风横评对比",
+                    onClick: () => applyRecommendedStyleToCanvas(rc, "append", target),
+                  }, "＋ 对比")
+                )
+              )
+            );
+          })
+        )
+      );
+    }
+
+    const activeRec = recs.find((rc) => activeCodes.has(String(rc.id || "").toUpperCase())) || recs[0];
+    return el("div", { class: "pc-rec-strip" },
+      el("div", { class: "pc-rec-strip-head" },
+        el("span", null, "✨ AI 推荐画风"),
+        el("button", {
+          type: "button",
+          class: "pc-rec-strip-close",
+          title: "收起节点内画风推荐（右侧 AI 助手中仍可查看）",
+          onClick: (e) => {
+            e.stopPropagation();
+            state.assistantRecBarDismissed = true;
+            renderWorkspace();
+          },
+        }, "×")
+      ),
+      el("div", { class: "pc-rec-chips" },
+        ...recs.slice(0, 3).map((rc) => {
+          const obj = catalog.styles.find((s) => String(s.number || "").toUpperCase() === String(rc.id || "").toUpperCase());
+          const imgPath = rc.image || obj?.image || "";
+          const displayName = rc.name || (obj ? resourceName(obj) : rc.id);
+          const isActive = activeCodes.has(String(rc.id || "").toUpperCase());
+          return el("div", {
+            class: "pc-rec-chip" + (isActive ? " is-active" : ""),
+            title: rc.reason ? `${rc.id} ${displayName}：${rc.reason}` : `${rc.id} ${displayName}`,
+          },
+            el("button", {
+              type: "button",
+              class: "pc-rec-chip-main",
+              onClick: (e) => {
+                e.stopPropagation();
+                applyRecommendedStyleToCanvas(rc, "replace", target);
+              },
+            },
+              imgPath ? el("img", { src: packImg(imgPath), alt: "", loading: "lazy" }) : el("span", { class: "pc-rec-chip-ph" }, "🎨"),
+              el("span", { class: "pc-rec-chip-text" },
+                el("strong", null, rc.id),
+                el("small", null, displayName)
+              )
+            ),
+            el("button", {
+              type: "button",
+              class: "pc-rec-chip-add",
+              title: "追加到画风方案用于对比",
+              onClick: (e) => {
+                e.stopPropagation();
+                applyRecommendedStyleToCanvas(rc, "append", target);
+              },
+            }, "＋")
+          );
+        })
+      ),
+      activeRec?.reason ? el("div", { class: "pc-rec-strip-reason" }, `${activeRec.id}：${activeRec.reason}`) : null
+    );
+  }
+
   // ==================== Right Drawer (AI Assistant, Preview Plan & History Runs) ====================
   async function renderDrawer() {
     if (!state.activePanel) {
@@ -2910,6 +3137,11 @@ export async function renderCanvas(host, ctx, params = {}) {
               return;
             }
             state.graph = ensurePostNode(normalizeGraphData({ nodes, edges }, catalog, recipes));
+            state.assistantRecommendedStyles = normalizeRecommendedStyles(
+              res.recommendedStyles || res.raw?.recommendedStyles,
+              catalog
+            );
+            state.assistantRecBarDismissed = false;
             const firstOutAfterBuild = state.graph.nodes.find((n) => n.type === "output");
             const builtExp = firstOutAfterBuild ? expandOutputNode(firstOutAfterBuild) : { items: [], count: 0 };
             // AI Assistant replaces the entire workflow graph, so always refresh the
@@ -2924,9 +3156,13 @@ export async function renderCanvas(host, ctx, params = {}) {
             state.activePanel = "";
             recordEdit(true);
             setTimeout(fitView, 25);
+            const topRec = state.assistantRecommendedStyles[0];
+            const styleNote = topRec
+              ? `，推荐画风：${topRec.id}${topRec.name && topRec.name !== topRec.id ? ` ${topRec.name}` : ""}`
+              : "";
             toast(builtExp.count > 0
-              ? `已自动搭建画布流程（预计输出 ${builtExp.count} 张），可直接点击「▶ 运行生成」`
-              : "已自动搭建画布流程，可直接点击「▶ 运行生成」");
+              ? `已自动搭建画布流程（预计输出 ${builtExp.count} 张）${styleNote}`
+              : `已自动搭建画布流程${styleNote}`);
           } catch (e) {
             toast(e.message || "AI 搭建失败");
           } finally {
@@ -2936,8 +3172,9 @@ export async function renderCanvas(host, ctx, params = {}) {
         },
       }, state.assistantBusy ? "⏳ AI 正在搭建节点…" : "✨ AI 自动搭建画布");
 
+      const drawerRecs = renderRecommendedStylesStrip(null, "drawer");
       drawerBody.append(
-        el("p", { class: "pc-ai-drawer-intro" }, "说说你要做的单图海报、系列套图或小红书图文，AI 会自动帮你搭建节点、匹配画风与文案；你也可以直接操作左侧画布手动连线。"),
+        el("p", { class: "pc-ai-drawer-intro" }, "说说你要做的单图海报、系列套图或小红书图文，AI 会自动帮你搭建节点、推荐匹配画风与文案；你也可以直接操作左侧画布手动连线。"),
         el("span", { class: "studio-row-label" }, "常用场景一键填入"),
         chipsBox,
         el("span", { class: "studio-row-label" }, "你的需求描述"),
@@ -2947,6 +3184,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           textPicker.el
         ),
         buildBtn,
+        ...(drawerRecs ? [drawerRecs] : []),
         el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px", marginTop: "2px" } },
           el("button", { type: "button", class: "btn btn-sm", onClick: openTemplatesModal }, "📐 浏览内置模板"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { state.activePanel = ""; renderDrawer(); } }, "手动搭建 →")
@@ -3178,6 +3416,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.connectFrom = "";
     state.activePanel = "assistant";
     state.assistantPrompt = "";
+    state.assistantRecommendedStyles = [];
+    state.assistantRecBarDismissed = false;
     state.dirty = false;
     state.undoStack = [];
     state.redoStack = [];
@@ -3325,7 +3565,16 @@ export async function renderCanvas(host, ctx, params = {}) {
     try {
       const res = await api("PUT", `/api/docs/canvas/${encodeURIComponent(state.docId || "new")}`, {
         name: state.name || "未命名画布",
-        data: { format: 2, nodes: state.graph.nodes, edges: state.graph.edges, view: state.view, panX: state.panX, panY: state.panY, scale: state.scale },
+        data: {
+          format: 2,
+          nodes: state.graph.nodes,
+          edges: state.graph.edges,
+          view: state.view,
+          panX: state.panX,
+          panY: state.panY,
+          scale: state.scale,
+          ...(state.assistantRecommendedStyles?.length ? { recommendedStyles: state.assistantRecommendedStyles } : {}),
+        },
       });
       state.docId = res.doc.id;
       state.dirty = false;

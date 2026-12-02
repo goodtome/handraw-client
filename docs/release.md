@@ -22,7 +22,9 @@ git tag -a v0.5.0 -m "手绘风 v0.5.0：……更新说明……"
 git push origin v0.5.0
 ```
 
-标签说明会作为 Release 的说明。构建完成后在 Releases 页面检查 6 个文件：4 个安装包、`SHA256SUMS`、`SHA256SUMS.sig`。
+标签说明会作为 Release 的说明。构建完成后在 Releases 页面检查 8 个文件：Windows 4 个（`handraw-windows-{amd64,arm64}.zip` 供浏览器下载以降低 Safe Browsing 误报 + `handraw-windows-{amd64,arm64}.exe` 供客户端自更新）、macOS 2 个、`SHA256SUMS`、`SHA256SUMS.sig`。
+
+Windows 构建会通过 `go-winres` 动态写入与标签一致的 `VERSIONINFO` 版本号，并保留 Go 符号表（不使用 `-s -w`），以降低杀毒软件与 Chrome Safe Browsing 静态误报率（#261）。
 
 签名内容是 `handraw release <版本号>` 加 `SHA256SUMS`，一个签名只对一个版本有效，旧版本的签名不能冒充新版本。
 

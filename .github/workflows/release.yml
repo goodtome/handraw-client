@@ -58,11 +58,28 @@ jobs:
           PUB: ${{ vars.HANDRAW_RELEASE_PUBKEY }}
         run: |
           $ver = "$env:TAG"
-          go build -trimpath -ldflags "-s -w -H windowsgui -X main.Version=$ver -X github.com/yang0/handraw-client/internal/updater.PublicKey=$env:PUB" -o "handraw-windows-${{ matrix.arch }}.exe" ./cmd/handraw
+          $clean = $ver.TrimStart('v', 'V')
+          $m = [regex]::Match($clean, '^(\d+)\.(\d+)\.(\d+)')
+          $winVer = if ($m.Success) { "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value).0" } else { "0.6.0.0" }
+          $displayVer = if ($m.Success) { "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)" } else { $clean }
+          # Embed accurate per-release VERSIONINFO/manifest/icon and keep standard Go
+          # symbols (avoid -s -w stripping) to reduce Windows AV / Safe Browsing false positives (#261).
+          go run github.com/tc-hib/go-winres@v0.3.3 make --in packaging/windows/winres.json --out cmd/handraw/rsrc --arch "${{ matrix.arch }}" --product-version "$displayVer" --file-version "$winVer"
+          $exe = "handraw-windows-${{ matrix.arch }}.exe"
+          $zip = "handraw-windows-${{ matrix.arch }}.zip"
+          go build -trimpath -ldflags "-H windowsgui -X main.Version=$ver -X github.com/yang0/handraw-client/internal/updater.PublicKey=$env:PUB" -o $exe ./cmd/handraw
+          # Ship a .zip archive alongside the bare .exe: browser downloads prefer .zip
+          # while the in-app auto-updater continues verifying & replacing the .exe (#261).
+          $stage = "dist-win-${{ matrix.arch }}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $exe (Join-Path $stage "handraw.exe")
+          Compress-Archive -Path (Join-Path $stage "handraw.exe") -DestinationPath $zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.arch }}
-          path: handraw-windows-${{ matrix.arch }}.exe
+          path: |
+            handraw-windows-${{ matrix.arch }}.exe
+            handraw-windows-${{ matrix.arch }}.zip
 
   macos:
     needs: preflight

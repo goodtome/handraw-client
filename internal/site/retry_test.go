@@ -77,3 +77,28 @@ func TestClientRetriesTransientResetOnStartDeviceAndFetch(t *testing.T) {
 		t.Fatalf("expected friendly Chinese network guidance on persistent reset, got %v", err)
 	}
 }
+
+func TestFetchRetriesTransient502(t *testing.T) {
+	var attempts atomic.Int32
+	c := NewWithBase("https://handraw-style.example", "0.6.30")
+	c.HTTP = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if attempts.Add(1) == 1 {
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Header:     http.Header{"Content-Type": []string{"text/html"}},
+					Body:       io.NopCloser(bytes.NewBufferString("<html>502 Bad Gateway</html>")),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/png"}},
+				Body:       io.NopCloser(bytes.NewBufferString("PNGDATA")),
+			}, nil
+		}),
+	}
+	data, ct, err := c.Fetch(context.Background(), "/generated/ok.png")
+	if err != nil || string(data) != "PNGDATA" || ct != "image/png" || attempts.Load() != 2 {
+		t.Fatalf("expected Fetch to recover from transient 502 on retry, got data=%q ct=%q err=%v attempts=%d", string(data), ct, err, attempts.Load())
+	}
+}

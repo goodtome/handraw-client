@@ -74,8 +74,9 @@ function installGlobalErrorHandlers() {
     const tag = (tgt.tagName || "").toUpperCase();
     if (tag !== "IMG" && tag !== "VIDEO" && tag !== "SCRIPT" && tag !== "LINK") return;
     if (navigator.onLine === false) return;
-    // Ignore media elements already detached by rapid view switching (#202).
-    if (tag === "IMG" && !tgt.isConnected) return;
+    // Ignore media elements already detached by rapid view switching (#202)
+    // or local user files that handle missing-file fallback gracefully (#262).
+    if (tag === "IMG" && (!tgt.isConnected || tgt.dataset.localFallback === "1")) return;
     const rawSrc = String(tgt.currentSrc || tgt.getAttribute("src") || tgt.getAttribute("href") || "").trim();
     if (!rawSrc || rawSrc.startsWith("data:") || rawSrc.startsWith("blob:") || rawSrc.endsWith("/img/logo.svg")) return;
 

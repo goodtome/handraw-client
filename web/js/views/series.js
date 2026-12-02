@@ -1,5 +1,5 @@
 import { api, clear, closeModal, el, localImg, money, onEvent, showModal, toast } from "../api.js";
-import { maybeHandleInsufficientCashError } from "../economy.js";
+import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { choices, defaultFreeStyleCode, extraInstructions, field, ratioToCss, recipeControls, resourceId, resourcePicker, studioMount, studioSession } from "./studio-controls.js";
@@ -524,18 +524,29 @@ export async function renderSeries(host, ctx, params = {}) {
     if (!controls.validate()) { toast("请检查比例，并为双画风融合选择两种画风"); return; }
     const cards = sampleOnly ? state.cards.slice(0, 1) : state.cards;
     if (!cards.length || cards.some((c) => !c.theme?.trim())) { toast("请为每张图片填写主题"); return; }
+    const batchItems = cards.map((c) => ({
+      theme: c.theme.trim(), style: state.style, style2: state.fusion ? state.style2 : "",
+      layout: c.layout || (state.layoutMode === "fixed" ? state.layout : ""),
+      color: state.color, tone: state.tone, mood: state.mood, ratio: state.ratio,
+      text: state.mode === "pure-image" ? "" : c.text || "", mode: state.mode, extra: extraInstructions(state),
+    }));
+    if (preflightGeneratePermissions({
+      modelRef: state.modelRef,
+      items: batchItems,
+      styles,
+      layouts,
+      actionLabel: "继续生成",
+      onUnlocked: () => generateBatch(sampleOnly, confirmed),
+    })) {
+      return;
+    }
     submitting = true; sampleBtn.disabled = true; batchBtn.disabled = true;
     try {
       const baseTitle = (state.title || state.topic || cards[0]?.theme || cards[0]?.text || "系列图").trim().slice(0, 28);
       const res = await api("POST", "/api/generate", {
         mode: "series", title: baseTitle + (sampleOnly ? " · 样张" : ""),
         modelRef: state.modelRef, resolution: state.resolution, confirmed,
-        items: cards.map((c) => ({
-          theme: c.theme.trim(), style: state.style, style2: state.fusion ? state.style2 : "",
-          layout: c.layout || (state.layoutMode === "fixed" ? state.layout : ""),
-          color: state.color, tone: state.tone, mood: state.mood, ratio: state.ratio,
-          text: state.mode === "pure-image" ? "" : c.text || "", mode: state.mode, extra: extraInstructions(state),
-        })),
+        items: batchItems,
       });
       if (res.needConfirm) {
         showModal("生成费用确认", el("p", null, `本次 ${res.count} 张，预计 ${money(res.totalCents)}，继续生成？`), [

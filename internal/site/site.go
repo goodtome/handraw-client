@@ -351,7 +351,8 @@ func (c *Client) Fetch(ctx context.Context, ref string) ([]byte, string, error) 
 		},
 	}
 	var resp *http.Response
-	for attempt := 0; attempt < 2; attempt++ {
+	retryDelays := []time.Duration{350 * time.Millisecond, 1000 * time.Millisecond}
+	for attempt := 0; attempt <= len(retryDelays); attempt++ {
 		req, rErr := http.NewRequestWithContext(ctx, "GET", u, nil)
 		if rErr != nil {
 			return nil, "", rErr
@@ -364,16 +365,27 @@ func (c *Client) Fetch(ctx context.Context, ref string) ([]byte, string, error) 
 		}
 		resp, err = hc.Do(req)
 		if err == nil {
+			// Retry transient gateway/reload errors (502/503/504) during deploys or CDN hiccups (#262).
+			if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && attempt < len(retryDelays) && ctx.Err() == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				select {
+				case <-ctx.Done():
+					return nil, "", ctx.Err()
+				case <-time.After(retryDelays[attempt]):
+				}
+				continue
+			}
 			break
 		}
-		if attempt == 0 && ctx.Err() == nil && netutil.IsTransientReset(err) {
+		if attempt < len(retryDelays) && ctx.Err() == nil && netutil.IsTransientReset(err) {
 			if tr, ok := c.transport().(*http.Transport); ok {
 				tr.CloseIdleConnections()
 			}
 			select {
 			case <-ctx.Done():
 				return nil, "", ctx.Err()
-			case <-time.After(200 * time.Millisecond):
+			case <-time.After(retryDelays[attempt]):
 			}
 			continue
 		}

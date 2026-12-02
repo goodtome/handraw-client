@@ -983,7 +983,7 @@ func (r *XHSBatchRunner) resolveDeterministicStyle(ctx context.Context, b *XHSBa
 		fallbackStyle = eligible[0].Number
 	}
 	if fallbackStyle == "" {
-		fallbackStyle = "FA-001"
+		fallbackStyle = "FA-002"
 	}
 
 	pool := cleanStylePool(b.StylePool)
@@ -1190,7 +1190,7 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 		}
 	}
 	if resolvedStyle == "" {
-		resolvedStyle = firstStr(b.VisualConfig.Style1, b.Persona.DefaultStyle, "FA-001")
+		resolvedStyle = firstStr(b.VisualConfig.Style1, b.Persona.DefaultStyle, "FA-002")
 	}
 	return slides, resolvedStyle, resolvedReason, nil
 }

@@ -941,7 +941,7 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 			if d.Deleted {
 				if d.RemoteID != "" {
 					_, err := s.Site.Send(ctx, "DELETE", fmt.Sprintf("/api/v1/me/resources/%s?baseRevision=%d", uid, d.RemoteRev), nil)
-					if err == nil || strings.Contains(err.Error(), "404") {
+					if err == nil || isNotFoundOrConflictDeleted(err) {
 						_ = s.DB.DeleteDocHard(kind, d.ID)
 						delete(syncState.Resources, d.ID)
 					}
@@ -1212,7 +1212,7 @@ func (s *Server) syncAssetCategoriesInternal(ctx context.Context) (map[string]an
 		if d.Deleted {
 			if d.RemoteID != "" {
 				_, err := s.Site.Send(ctx, "DELETE", "/api/studio/asset-categories/"+url.PathEscape(d.RemoteID), nil)
-				if err == nil || strings.Contains(err.Error(), "404") {
+				if err == nil || isNotFoundOrConflictDeleted(err) {
 					_ = s.DB.DeleteDocHard("asset_category", d.ID)
 					pushed++
 				}
@@ -1340,7 +1340,7 @@ func (s *Server) syncGalleryAssetsInternal(ctx context.Context) (map[string]any,
 					rev = 1
 				}
 				_, err := s.Site.Send(ctx, "DELETE", fmt.Sprintf("/api/library/assets/%s?baseRevision=%d", url.PathEscape(d.RemoteID), rev), nil)
-				if err == nil || strings.Contains(err.Error(), "404") {
+				if err == nil || isNotFoundOrConflictDeleted(err) {
 					_ = s.DB.DeleteDocHard("asset", d.ID)
 					pushed++
 				}

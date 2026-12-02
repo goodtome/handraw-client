@@ -826,6 +826,17 @@ func (u *Updater) Apply() (string, error) {
 // process or antivirus scanner, it retries briefly and falls back to a
 // PID-qualified backup name so the swap can still succeed (#192, #202).
 func applyWindowsOrDirect(exe, staged string) (string, error) {
+	// If the running binary was moved/removed from disk (e.g. cleaned from Downloads
+	// while running), there is nothing to rename aside (#262).
+	if _, statErr := os.Stat(exe); errors.Is(statErr, os.ErrNotExist) {
+		if _, dirErr := os.Stat(filepath.Dir(exe)); dirErr != nil {
+			return "", errors.New("替换程序失败：原程序文件或所在文件夹已被移动/删除，请从官网重新下载安装包")
+		}
+		if err := copyFile(staged, exe, 0o755); err != nil {
+			return "", fmt.Errorf("替换程序失败：%w", err)
+		}
+		return exe, nil
+	}
 	old := exe + ".old"
 	var lastErr error
 	renamed := false
@@ -838,6 +849,17 @@ func applyWindowsOrDirect(exe, staged string) (string, error) {
 		if err := os.Rename(exe, old); err == nil {
 			renamed = true
 			break
+		} else if errors.Is(err, os.ErrNotExist) {
+			// Disappeared mid-flight; fall through to direct copy if directory exists.
+			if _, dirErr := os.Stat(filepath.Dir(exe)); dirErr == nil {
+				if cErr := copyFile(staged, exe, 0o755); cErr == nil {
+					return exe, nil
+				} else {
+					lastErr = cErr
+					break
+				}
+			}
+			return "", errors.New("替换程序失败：原程序文件或所在文件夹已被移动/删除，请从官网重新下载安装包")
 		} else {
 			fallbackOld := fmt.Sprintf("%s.old.%d", exe, os.Getpid())
 			if i > 0 {

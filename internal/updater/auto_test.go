@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -505,5 +506,33 @@ func TestDownloadProgressNotifiesOnlyOnPercentChange(t *testing.T) {
 	}
 	if st := u.Status(); !st.Ready {
 		t.Fatalf("expected Ready after download, got %+v", st)
+	}
+}
+
+func TestApplyWindowsOrDirectHandlesMissingSourceExe(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "handraw-windows-amd64.exe") // intentionally missing on disk
+	staged := filepath.Join(dir, "staged.exe")
+	want := []byte("new-handraw-binary")
+	if err := os.WriteFile(staged, want, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := applyWindowsOrDirect(exe, staged)
+	if err != nil {
+		t.Fatalf("expected direct copy when source exe is missing inside existing dir, got err=%v", err)
+	}
+	if got != exe {
+		t.Fatalf("expected target %q, got %q", exe, got)
+	}
+	if b, err := os.ReadFile(exe); err != nil || string(b) != string(want) {
+		t.Fatalf("expected staged bytes copied to %q, got %q (err=%v)", exe, string(b), err)
+	}
+
+	// Missing parent directory must surface a clear Chinese message instead of raw rename ENOENT.
+	missingDirExe := filepath.Join(dir, "removed-folder", "handraw.exe")
+	_, err = applyWindowsOrDirect(missingDirExe, staged)
+	if err == nil || !strings.Contains(err.Error(), "重新下载") {
+		t.Fatalf("expected friendly Chinese error for missing parent folder, got %v", err)
 	}
 }

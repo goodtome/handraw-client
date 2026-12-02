@@ -508,6 +508,9 @@ func (s *Server) inspectProtectedResourceWithRefresh(ctx context.Context, kind, 
 	}
 	if kind == "layout" {
 		if l, ok := s.findCommunityLayoutWithRefresh(ctx, clean, force); ok {
+			if l.Source == "official" && !l.PromptHidden && !l.SiteModelOnly {
+				return false, protectedResourceMeta{}
+			}
 			return true, protectedResourceMeta{
 				Code:       l.ID,
 				Kind:       "layout",
@@ -522,6 +525,9 @@ func (s *Server) inspectProtectedResourceWithRefresh(ctx context.Context, kind, 
 		}
 	} else {
 		if st, ok := s.findCommunityStyleWithRefresh(ctx, clean, force); ok {
+			if st.Source == "official" && !st.PromptHidden && !st.SiteModelOnly {
+				return false, protectedResourceMeta{}
+			}
 			return true, protectedResourceMeta{
 				Code:       st.Number,
 				Kind:       "style",

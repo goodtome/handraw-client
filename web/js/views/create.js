@@ -6,6 +6,7 @@ import {
   maybeHandleInsufficientCashError,
   openBatchUnlockModal,
   parseEconomy,
+  preflightGeneratePermissions,
 } from "../economy.js";
 import { openRecipeEditor, openRecipeManagerModal } from "./recipes.js";
 import { mountSlotPanels } from "../plugins-host.js";
@@ -2342,6 +2343,20 @@ export async function renderCreate(root, ctx, params = {}) {
         resolution: state.resolution || "",
         quality: state.quality || "",
       };
+    }
+
+    if (preflightGeneratePermissions({
+      modelRef: state.modelRef,
+      items: payloadItems,
+      styles,
+      layouts,
+      actionLabel: "继续生成",
+      onUnlocked: () => {
+        syncSiteModelGuard();
+        generateTurnItems(turn, targetItems, confirmed);
+      },
+    })) {
+      return;
     }
 
     try {

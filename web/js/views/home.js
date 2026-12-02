@@ -322,9 +322,30 @@ export async function renderHome(container, ctx) {
     recentWorks.forEach((run) => {
       const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
       const im = doneImgs[0];
-      const src = im.thumb ? localImg(im.thumb) : localImg(im.path);
+      const primarySrc = im.thumb ? localImg(im.thumb, 480) : localImg(im.path, 480);
+      const fallbackSrc = im.thumb && im.path && im.thumb !== im.path ? localImg(im.path, 480) : "";
+      let triedFallback = false;
+      const thumbImg = el("img", {
+        class: "style-thumb",
+        src: primarySrc,
+        alt: run.title,
+        loading: "lazy",
+        "data-local-fallback": "1",
+      });
+      thumbImg.addEventListener("error", () => {
+        if (!triedFallback && fallbackSrc) {
+          triedFallback = true;
+          thumbImg.src = fallbackSrc;
+          return;
+        }
+        const ph = el("div", {
+          class: "style-thumb muted",
+          style: { display: "grid", placeItems: "center", fontSize: "12px", background: "var(--surface-2)" },
+        }, "本地原图已移动或删除");
+        thumbImg.replaceWith(ph);
+      });
       grid.appendChild(el("div", { class: "style-card", onClick: () => ctx.go("works", { openRun: run.id }) },
-        el("img", { class: "style-thumb", src, alt: run.title, loading: "lazy" }),
+        thumbImg,
         el("div", { class: "style-body" },
           el("div", { class: "style-name" }, run.title || "未命名作品"),
           el("div", { class: "muted" }, `${run.modelLabel || run.model} · ${doneImgs.length} 张`)

@@ -1,4 +1,5 @@
 import { api, clear, closeModal, el, localImg, packImg, showModal, toast } from "../api.js";
+import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { RATIOS, defaultFreeStyleCode, openResourceDialog, resourceId, resourceName } from "./studio-controls.js";
@@ -124,7 +125,7 @@ export function normalizeXhsBatchNode(n, catalog) {
     };
   }
   if (n.type === "batch_runner") {
-    const defStyle = defaultFreeStyleCode(catalog?.styles) || "FA-001";
+    const defStyle = defaultFreeStyleCode(catalog?.styles) || "FA-002";
     return {
       ...n,
       title: n.title || "3. 轮询出图 + 文案工厂",
@@ -299,7 +300,7 @@ export function createXhsBatchController({
     }
 
     const cleanRefs = normalizeRefList ? normalizeRefList(refs) : [];
-    const fallbackStyle = defaultFreeStyleCode(catalog?.styles) || "FA-001";
+    const fallbackStyle = defaultFreeStyleCode(catalog?.styles) || "FA-002";
     // Runner's own style1/layout/ratio is the single source of truth; upstream parameters act only as optional extras.
     return {
       modelRef: runnerNode.modelRef || state.modelRef || "",
@@ -867,6 +868,27 @@ export function createXhsBatchController({
     return [wrap];
   }
 
+  function buildBatchPermissionCheckItems(payload) {
+    const out = [];
+    const lay = payload.visualConfig?.layout || "";
+    const strat = payload.styleStrategy || "single";
+    if (strat === "single") {
+      out.push({ style: payload.visualConfig?.style1 || "", style2: payload.visualConfig?.style2 || "", layout: lay });
+    } else if (strat === "pool_round_robin" || strat === "pool_ai") {
+      for (const code of (payload.stylePool || [])) {
+        out.push({ style: code, layout: lay });
+      }
+    } else if (lay) {
+      out.push({ layout: lay });
+    }
+    for (const it of (payload.items || [])) {
+      if (it.enabled !== false && it.styleOverride) {
+        out.push({ style: it.styleOverride, layout: lay });
+      }
+    }
+    return out;
+  }
+
   // ==================== Node 3: Batch Runner (Single Source of Truth for Style) ====================
   async function startOrSyncBatch(node) {
     const { payload } = buildBatchPayloadFromNode(node);
@@ -876,6 +898,19 @@ export function createXhsBatchController({
     }
     if ((payload.styleStrategy === "pool_round_robin" || payload.styleStrategy === "pool_ai") && !(payload.stylePool || []).length) {
       toast("已选择「风格池」模式，请先至少添加 1 个画风到风格池");
+      return;
+    }
+    if (preflightGeneratePermissions({
+      modelRef: payload.visualConfig?.modelRef || "",
+      items: buildBatchPermissionCheckItems(payload),
+      styles: catalog?.styles || [],
+      layouts: catalog?.layouts || [],
+      actionLabel: "解锁并启动批跑",
+      onUnlocked: () => {
+        renderWorkspace();
+        startOrSyncBatch(node);
+      },
+    })) {
       return;
     }
     if (state.dirty) await saveCanvas();
@@ -917,6 +952,19 @@ export function createXhsBatchController({
         const { payload } = buildBatchPayloadFromNode(targetNode);
         if ((payload.styleStrategy === "pool_round_robin" || payload.styleStrategy === "pool_ai") && !(payload.stylePool || []).length) {
           toast("风格池为空，请先至少添加 1 个画风再继续执行");
+          return;
+        }
+        if (preflightGeneratePermissions({
+          modelRef: payload.visualConfig?.modelRef || "",
+          items: buildBatchPermissionCheckItems(payload),
+          styles: catalog?.styles || [],
+          layouts: catalog?.layouts || [],
+          actionLabel: "解锁并继续批跑",
+          onUnlocked: () => {
+            renderWorkspace();
+            resumeBatch(batchId, targetNode);
+          },
+        })) {
           return;
         }
         await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, {

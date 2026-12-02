@@ -1,5 +1,5 @@
 import { api, clear, closeModal, el, localImg, money, onEvent, packImg, randomId, showModal, toast } from "../api.js";
-import { maybeHandleInsufficientCashError } from "../economy.js";
+import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff, mergeAcceptedHunks, renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
 import { createArticleBoardController } from "./article-board.js";
@@ -4707,6 +4707,28 @@ export async function renderArticle(root, ctx, params = {}) {
       toast("部分正文插图尚未匹配到正文段落，请点「调提示词」选择插入段落");
       return;
     }
+    const genItems = slots.map((sl) => ({
+      theme: sl.theme.trim(),
+      style: state.style,
+      style2: state.fusion ? state.style2 : "",
+      layout: sl.layout || state.layout,
+      color: state.color,
+      tone: state.tone,
+      mood: state.mood,
+      ratio: sl.ratio || (sl.role === "cover" ? state.coverRatio : state.inlineRatio),
+      mode: state.mode,
+      extra: extraInstructions(state),
+    }));
+    if (preflightGeneratePermissions({
+      modelRef: state.modelRef,
+      items: genItems,
+      styles,
+      layouts,
+      actionLabel: "继续生成",
+      onUnlocked: () => runGenerate(target, confirmed),
+    })) {
+      return;
+    }
     const signatures = slots.map(slotSignature);
     slots.forEach((sl) => submittingSlotIds.add(sl.id));
     renderFlow();
@@ -4718,18 +4740,7 @@ export async function renderArticle(root, ctx, params = {}) {
         modelRef: state.modelRef,
         resolution: state.resolution,
         confirmed,
-        items: slots.map((sl) => ({
-          theme: sl.theme.trim(),
-          style: state.style,
-          style2: state.fusion ? state.style2 : "",
-          layout: sl.layout || state.layout,
-          color: state.color,
-          tone: state.tone,
-          mood: state.mood,
-          ratio: sl.ratio || (sl.role === "cover" ? state.coverRatio : state.inlineRatio),
-          mode: state.mode,
-          extra: extraInstructions(state),
-        })),
+        items: genItems,
       });
       if (res.needConfirm) {
         showModal("生成费用确认", el("p", null, `本次 ${res.count} 张，预计 ${money(res.totalCents)}，继续生成？`), [

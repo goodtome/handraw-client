@@ -308,6 +308,120 @@ export function maybeHandleInsufficientCashError(err, { resolution = "", onSwitc
   return true;
 }
 
+function isProtectedCatalogResource(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.isMine) return false;
+  if (item.source === "official" && !item.promptHidden && !item.siteModelOnly && Number(item.unlockCost || 0) <= 0) {
+    return false;
+  }
+  return Boolean(
+    item.promptHidden
+    || item.siteModelOnly
+    || item.source === "community"
+    || item.source === "exclusive"
+    || item.sourceType === "community"
+    || item.sourceType === "exclusive"
+    || Number(item.unlockCost || 0) > 0
+  );
+}
+
+/**
+ * Inspects generation items against local catalog styles/layouts and returns
+ * deduplicated protected resources that require a website image model (#262).
+ */
+export function findSiteModelOnlyAssets(items, styles = [], layouts = []) {
+  const styleMap = new Map();
+  for (const s of Array.isArray(styles) ? styles : []) {
+    const k = String(s?.number || s?.code || s?.id || "").trim().toUpperCase();
+    if (k) styleMap.set(k, s);
+  }
+  const layoutMap = new Map();
+  for (const l of Array.isArray(layouts) ? layouts : []) {
+    const k = String(l?.code || l?.number || l?.id || "").trim().toUpperCase();
+    if (k) layoutMap.set(k, l);
+  }
+  const seen = new Set();
+  const list = [];
+  const check = (rawCode, kind) => {
+    const code = String(rawCode || "").trim().replace(/^#/, "");
+    const key = code.toUpperCase();
+    if (!key || seen.has(key)) return;
+    const item = kind === "layout" ? layoutMap.get(key) : styleMap.get(key);
+    if (!item || !isProtectedCatalogResource(item)) return;
+    seen.add(key);
+    const src = item.source || item.sourceType || "community";
+    list.push({
+      code: item.number || item.code || item.id || code,
+      name: item.nameZh || item.name_zh || item.name || item.generationName || code,
+      kind,
+      source: src,
+      scopeLabel: src === "exclusive" ? "官网独占" : "社区受保护",
+    });
+  };
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || typeof it !== "object") continue;
+    check(it.style || it.style1, "style");
+    check(it.style2, "style");
+    check(it.layout, "layout");
+  }
+  return list;
+}
+
+/**
+ * Client-side pre-flight permission guard before calling /api/generate or batch start (#262).
+ * Returns true if blocked locally (caller must return without sending a server request).
+ */
+export function preflightGeneratePermissions({
+  modelRef = "",
+  items = [],
+  styles = [],
+  layouts = [],
+  loggedIn = undefined,
+  actionLabel = "继续生成",
+  onUnlocked = null,
+} = {}) {
+  const isSite = String(modelRef || "").trim().startsWith("site:");
+  if (!isSite) {
+    const siteOnly = findSiteModelOnlyAssets(items, styles, layouts);
+    if (siteOnly.length > 0) {
+      const first = siteOnly[0];
+      const names = siteOnly.slice(0, 4).map((a) => `${a.code}《${a.name}》`).join("、") + (siteOnly.length > 4 ? ` 等 ${siteOnly.length} 项` : "");
+      showModal(
+        "需切换为网站生图模型",
+        el("div", { class: "col", style: { gap: "8px" } },
+          el("p", { style: { margin: 0, lineHeight: "1.6" } },
+            `${first.scopeLabel}资源 ${names} 已隐藏提示词，仅支持通过网站生图模型生成，无法使用第三方/自带接口直接调用。`
+          ),
+          el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.5" } },
+            "请将生图模型切换为「网站模型」，或改选免费官方/自建画风后再生成。"
+          )
+        ),
+        [el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "我知道了")]
+      );
+      return true;
+    }
+    return false;
+  }
+
+  if (loggedIn === false) {
+    toast("使用网站生图模型需先登录手绘风账号，请先点击右上角登录");
+    return true;
+  }
+
+  const lockedAssets = findLockedPaidAssets(items, styles, layouts);
+  if (lockedAssets.length > 0) {
+    openBatchUnlockModal({
+      lockedAssets,
+      styles,
+      layouts,
+      actionLabel,
+      onUnlocked,
+    });
+    return true;
+  }
+  return false;
+}
+
 /**
  * Inspects an array of generation items against local catalog styles/layouts
  * and returns deduplicated locked paid resources (#231).
@@ -331,14 +445,7 @@ export function findLockedPaidAssets(items, styles = [], layouts = []) {
     if (!key || seen.has(key)) return;
     const item = kind === "layout" ? layoutMap.get(key) : styleMap.get(key);
     if (!item) return;
-    const isProtected = Boolean(
-      item.promptHidden
-      || item.source === "community"
-      || item.source === "exclusive"
-      || item.sourceType === "community"
-      || item.sourceType === "exclusive"
-      || Number(item.unlockCost || 0) > 0
-    );
+    const isProtected = isProtectedCatalogResource(item);
     const cost = Number(item.unlockCost || 0);
     if (isProtected && cost > 0 && !item.unlocked && !item.isMine) {
       seen.add(key);

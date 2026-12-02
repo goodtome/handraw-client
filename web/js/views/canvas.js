@@ -4,6 +4,7 @@ import {
   maybeHandleAssetLockedError,
   maybeHandleInsufficientCashError,
   openBatchUnlockModal,
+  preflightGeneratePermissions,
 } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode } from "./canvas-xhs-batch.js";
@@ -3900,21 +3901,18 @@ export async function renderCanvas(host, ctx, params = {}) {
         return;
       }
     }
-    if (String(effModel || "").startsWith("site:")) {
-      const lockedAssets = findLockedPaidAssets(items, catalog.styles, catalog.layouts);
-      if (lockedAssets.length > 0) {
-        openBatchUnlockModal({
-          lockedAssets,
-          styles: catalog.styles,
-          layouts: catalog.layouts,
-          actionLabel: "继续生成",
-          onUnlocked: () => {
-            renderWorkspace();
-            runItems(items, confirmed, targetOut, true);
-          },
-        });
-        return;
-      }
+    if (preflightGeneratePermissions({
+      modelRef: effModel,
+      items,
+      styles: catalog.styles,
+      layouts: catalog.layouts,
+      actionLabel: "继续生成",
+      onUnlocked: () => {
+        renderWorkspace();
+        runItems(items, confirmed, targetOut, true);
+      },
+    })) {
+      return;
     }
     try {
       const copyNodes = state.graph.nodes.filter((n) => n.type === "copy");

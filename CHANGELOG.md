@@ -2,10 +2,15 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
-## v0.6.29 (2026-12-01)
+## v0.6.29 (2026-12-02)
 
 ### Features
+- **Xiaohongshu Batch Content Factory on Canvas (#259)**: added 1-click `📕 批量小红书` 3-column canvas workflow (`1. 博主身份` → `2. 批量选题清单` → `3. 轮询出图 + 文案工厂`) with reusable persona presets, AI batch topic generation, `.txt` import/export (one topic + image count per line), unified single/pool/AI-auto style strategy with compressed thumbnail previews, model-aware & unlock-aware style filtering, HITL review gates (`canary` / `plan_first` / `auto`), persistent Go runner with pause/resume/partial retry/crash recovery, and 1-click batch export.
+- **Desktop deep links (#260)**: added support for `handraw://article` and `handraw://canvas` deep-link routes.
 - **Canvas AI Assistant art-style recommendations (#258)**: passes the merged available style/layout catalog to `POST /api/canvas/assistant`, returns 3 curated usable `recommendedStyles` with concise Chinese reasons (avoiding unrequested locked styles and repairing invalid codes across all routes + offline local fallback), pre-fills the top match into `fields.style1`, and renders a 1-click **✨ AI 推荐画风** strip inside `parameters` / `style1` nodes (both free-wire and guided views) and in the AI Assistant drawer with `+ 对比` multi-style comparison support.
+
+### Packaging & Release
+- **Windows release anti-false-positive hardening & `.zip` archives (#261)**: dynamically embeds per-tag Windows `VERSIONINFO` metadata via `go-winres`, retains standard Go symbols (removes `-s -w` stripping), and ships `handraw-windows-{amd64,arm64}.zip` alongside the `.exe` updater binaries so browser downloads avoid bare unsigned `.exe` Safe Browsing blocks.
 
 ### Performance
 - **Zero-blank tab switching & stronger local/remote image caching (#257)**:

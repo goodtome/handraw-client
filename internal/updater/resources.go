@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/yang0/handraw-client/internal/resources"
 )
 
 // Manifest lists every file of a resource pack.
@@ -210,14 +212,22 @@ func (u *Updater) ApplyResources(ctx context.Context, dir string, p *Plan, progr
 }
 
 // InstallBundled copies a bundled pack into dir when dir has none (first run).
+// It never overwrites an existing builtin-seeded or manifest-backed pack, and
+// never copies a pre-v2 date-stamped legacy manifest pack (#264).
 func InstallBundled(src, dir string) error {
-	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
-		if _, err2 := os.Stat(filepath.Join(dir, "references", "styles.json")); err2 == nil {
+	if _, err := os.Stat(filepath.Join(dir, "references", "styles.json")); err == nil {
+		if _, err2 := os.Stat(filepath.Join(dir, "manifest.json")); err2 == nil {
+			return nil
+		}
+		if _, err2 := os.Stat(filepath.Join(dir, "builtin_version.json")); err2 == nil {
 			return nil
 		}
 	}
 	if _, err := os.Stat(filepath.Join(src, "manifest.json")); err != nil {
 		return errors.New("no bundled pack")
+	}
+	if resources.IsLegacyDateManifestDir(src) {
+		return nil
 	}
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {

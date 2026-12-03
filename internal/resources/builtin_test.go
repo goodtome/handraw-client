@@ -150,3 +150,36 @@ func TestEnsureBuiltinUpgradesLegacyDateManifestPack(t *testing.T) {
 		t.Fatalf("expected ShouldUpgradeBuiltin == false for signed semver manifest")
 	}
 }
+
+func TestEnsureBuiltinSelfHealsHybridLegacyManifestWithBuiltinMarker(t *testing.T) {
+	// Reproduces #264: InstallBundled previously copied a legacy 2026.11.17.1
+	// manifest.json + old styles.json over a dir that already had builtin_version.json=2.1.0.
+	dir := t.TempDir()
+	refDir := filepath.Join(dir, "references")
+	if err := os.MkdirAll(refDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(refDir, "styles.json"), []byte(`[{"number":"FA-001","group":"FA Old","generation_name":"Stale"}]`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"version":"2026.11.17.1","files":[]}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "builtin_version.json"), []byte(`{"version":"`+BuiltinVersion()+`"}`), 0o644)
+
+	if !ShouldUpgradeBuiltin(dir) {
+		t.Fatalf("expected ShouldUpgradeBuiltin == true for hybrid legacy dir")
+	}
+	if err := EnsureBuiltin(dir); err != nil {
+		t.Fatalf("EnsureBuiltin self-heal failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy manifest.json deleted during self-heal")
+	}
+	p, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.Style("fc-033"); !ok {
+		t.Fatalf("expected FC-033 restored after self-heal")
+	}
+	if _, ok := p.Style("FA-001"); ok {
+		t.Fatalf("expected stale FA-001 purged after self-heal")
+	}
+}

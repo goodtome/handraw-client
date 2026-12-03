@@ -44,6 +44,16 @@ func HasBuiltinMarker(dir string) bool {
 	return err == nil
 }
 
+// IsLegacyDateManifestDir reports whether dir contains a pre-v2 date-stamped
+// manifest.json (e.g. "2026.11.17.1") that must never overwrite a v2+ builtin
+// pack and should be upgraded via EnsureBuiltin (#236, #264).
+func IsLegacyDateManifestDir(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	return isLegacyDateManifest(filepath.Join(dir, "manifest.json"))
+}
+
 // ShouldUpgradeBuiltin reports whether dir should run EnsureBuiltin on startup:
 // true for builtin-seeded directories AND for legacy pre-v2 date-stamped
 // manifest packs (e.g. "2026.11.17.1") that must migrate to the embedded v2+
@@ -56,7 +66,7 @@ func ShouldUpgradeBuiltin(dir string) bool {
 	if HasBuiltinMarker(dir) {
 		return true
 	}
-	return isLegacyDateManifest(filepath.Join(dir, "manifest.json"))
+	return IsLegacyDateManifestDir(dir)
 }
 
 // isLegacyDateManifest reports whether manifestPath is a pre-v2 date-stamped
@@ -104,14 +114,17 @@ func EnsureBuiltin(dir string) error {
 
 	embeddedVer := BuiltinVersion()
 	markerPath := filepath.Join(dir, "builtin_version.json")
+	legacyManifest := isLegacyDateManifest(manifestPath)
 
 	if _, err := os.Stat(stylesPath); err == nil {
 		if mb, mErr := os.ReadFile(markerPath); mErr == nil {
 			var installed builtinMeta
-			if json.Unmarshal(mb, &installed) == nil && compareBuiltinSemver(installed.Version, embeddedVer) >= 0 {
+			// Never skip when a legacy date-stamped manifest.json is still present
+			// alongside builtin_version.json (self-heals after #264 downgrade loop).
+			if !legacyManifest && json.Unmarshal(mb, &installed) == nil && compareBuiltinSemver(installed.Version, embeddedVer) >= 0 {
 				return nil
 			}
-		} else if !isLegacyDateManifest(manifestPath) {
+		} else if !legacyManifest {
 			// Existing non-builtin pack without manifest.json (e.g. user-placed pack): keep intact.
 			return nil
 		}

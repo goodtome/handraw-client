@@ -329,6 +329,9 @@ func findBundledPack(userPackDir string) string {
 		}
 	}
 	for _, c := range candidates {
+		if resources.IsLegacyDateManifestDir(c) {
+			continue
+		}
 		if st, err := os.Stat(filepath.Join(c, "references", "styles.json")); err == nil && !st.IsDir() {
 			return c
 		}

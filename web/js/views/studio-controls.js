@@ -603,11 +603,14 @@ export function openResourceDialog(title, items, selected, onSelect, { empty = "
   }
 }
 
-export function resourcePicker(label, items, value, onChange, empty = "不指定", { allowClear = true, createKind = "", kind = "" } = {}) {
+export function resourcePicker(label, items, value, onChange, empty = "不指定", { allowClear = true, createKind = "", kind = "", toggle = null } = {}) {
   let selected = value;
   let caption = label;
-  const wrap = el("div", { class: "studio-picker-wrap" });
-  const button = el("button", { type: "button", class: "make-image-picker-card" });
+  const hasToggle = Boolean(toggle && typeof toggle.onToggle === "function");
+  const isEnabled = () => (!hasToggle ? true : (typeof toggle.enabled === "function" ? toggle.enabled() !== false : toggle.enabled !== false));
+
+  const wrap = el("div", { class: "studio-picker-wrap" + (hasToggle ? " has-toggle" : "") });
+  const button = el("button", { type: "button", class: "make-image-picker-card" + (hasToggle ? " has-toggle" : "") });
   const clearBtn = el("button", {
     type: "button",
     class: "make-image-picker-clear",
@@ -615,28 +618,74 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
     "aria-label": `清除${label}`,
     onClick: (e) => {
       e.stopPropagation();
+      if (!isEnabled()) return;
       sync("");
       onChange("");
     },
   }, "×");
 
+  const toggleBtn = hasToggle
+    ? el("button", {
+        type: "button",
+        class: "make-image-picker-toggle-btn",
+        role: "switch",
+        "aria-checked": "true",
+        onClick: (e) => {
+          e.stopPropagation();
+          toggle.onToggle(!isEnabled());
+        },
+      }, el("span", { class: "make-image-picker-toggle-knob", "aria-hidden": "true" }))
+    : null;
+
+  const topActions = hasToggle
+    ? el("div", { class: "make-image-picker-top-actions" }, clearBtn, toggleBtn)
+    : null;
+
   const sync = (v = selected, nextLabel = caption) => {
     selected = v;
     caption = nextLabel;
+    const enabled = isEnabled();
     const item = items.find((x) => resourceId(x) === selected);
     const hasItem = Boolean(item);
-    button.className = "make-image-picker-card" + (hasItem ? " is-selected" : "");
-    button.setAttribute("aria-label", `选择${caption}${item ? `，当前 ${resourceId(item)} ${resourceName(item)}` : ""}`);
-    clear(button);
-    button.append(
-      el("div", { class: "make-image-picker-thumb" },
-        item?.image ? el("img", { src: resourceThumbUrl(item), alt: "" }) : el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, "＋")),
-      el("div", { class: "make-image-picker-info" },
-        el("span", { class: "make-image-picker-badge" }, caption + (item ? ` · ${resourceId(item)}` : "")),
-        el("strong", { class: "make-image-picker-name" }, item ? resourceName(item) : empty),
-        el("span", { class: "make-image-picker-hint" }, item ? "点击更换" : "点击选择"))
+    wrap.classList.toggle("is-disabled", !enabled);
+    button.disabled = !enabled;
+    button.className = "make-image-picker-card"
+      + (hasToggle ? " has-toggle" : "")
+      + (hasItem && enabled ? " is-selected" : "")
+      + (!enabled ? " is-disabled" : "");
+    button.setAttribute(
+      "aria-label",
+      enabled
+        ? `选择${caption}${item ? `，当前 ${resourceId(item)} ${resourceName(item)}` : ""}`
+        : `${caption}已关闭，Skill 推荐将跳过${caption}`
     );
-    clearBtn.classList.toggle("hidden", !(allowClear && hasItem));
+    clear(button);
+    if (!enabled) {
+      button.append(
+        el("div", { class: "make-image-picker-thumb" },
+          el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, "—")),
+        el("div", { class: "make-image-picker-info" },
+          el("span", { class: "make-image-picker-badge" }, caption),
+          el("strong", { class: "make-image-picker-name" }, toggle.disabledName || `已关闭${caption}`),
+          el("span", { class: "make-image-picker-hint" }, toggle.disabledHint || `Skill 推荐将跳过${caption}`))
+      );
+    } else {
+      button.append(
+        el("div", { class: "make-image-picker-thumb" },
+          item?.image ? el("img", { src: resourceThumbUrl(item), alt: "" }) : el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, "＋")),
+        el("div", { class: "make-image-picker-info" },
+          el("span", { class: "make-image-picker-badge" }, caption + (item ? ` · ${resourceId(item)}` : "")),
+          el("strong", { class: "make-image-picker-name" }, item ? resourceName(item) : empty),
+          el("span", { class: "make-image-picker-hint" }, item ? "点击更换" : "点击选择"))
+      );
+    }
+    clearBtn.classList.toggle("hidden", !(allowClear && hasItem && enabled));
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("is-on", enabled);
+      toggleBtn.setAttribute("aria-checked", enabled ? "true" : "false");
+      toggleBtn.setAttribute("aria-label", enabled ? `关闭${caption}` : `启用${caption}`);
+      toggleBtn.title = enabled ? `点击关闭${caption}（Skill 推荐将跳过${caption}）` : `点击启用${caption}`;
+    }
   };
 
   const quickNewBtn = (createKind === "style" || createKind === "layout")
@@ -664,6 +713,7 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
     : null;
 
   button.addEventListener("click", () => {
+    if (!isEnabled()) return;
     const rankKind = kind || (createKind === "style" || createKind === "layout" ? createKind : "");
     openResourceDialog(caption, items, selected, (id) => {
       sync(id);
@@ -672,7 +722,7 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
   });
 
   sync();
-  wrap.append(...[button, quickNewBtn, clearBtn].filter(Boolean));
+  wrap.append(...[button, quickNewBtn, topActions || clearBtn].filter(Boolean));
   wrap.sync = sync;
   return wrap;
 }
@@ -704,9 +754,12 @@ function moodTokens(raw) {
 }
 
 // Shared website-parity form controls across Single, Series, and Article.
-export function recipeControls(state, catalog, onChange = () => {}, { article = false, layout = true, hasDefaultStyle = true } = {}) {
+export function recipeControls(state, catalog, onChange = () => {}, { article = false, layout = true, hasDefaultStyle = true, colorToggle = false } = {}) {
   state.mode = state.mode === "pure" ? "pure-image" : (state.mode || "");
   state.fusion = state.fusion ?? Boolean(state.style2);
+  if (colorToggle && state.colorEnabled === undefined) {
+    state.colorEnabled = true;
+  }
   const change = () => onChange();
 
   const isLogoSelected = () => isLogoLayout(state.layout, catalog.layouts || []);
@@ -750,7 +803,21 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
     syncSpecialLayoutFields();
     change();
   }, "自由构图", { allowClear: true, createKind: "layout" });
-  const color = resourcePicker("主题色", catalog.colors || [], state.color, (v) => { state.color = v; change(); }, "随画风", { allowClear: true });
+  const color = resourcePicker("主题色", catalog.colors || [], state.color, (v) => { state.color = v; change(); }, "随画风", {
+    allowClear: true,
+    toggle: colorToggle
+      ? {
+          enabled: () => state.colorEnabled !== false,
+          onToggle: (next) => {
+            state.colorEnabled = Boolean(next);
+            color.sync(state.color);
+            change();
+          },
+          disabledName: "已关闭主题色",
+          disabledHint: "Skill 推荐将跳过主题色",
+        }
+      : null,
+  });
   // Preload the shared website 推荐 ranking so opening the picker is already ordered (#168).
   loadResourceRanking("style");
   loadResourceRanking("layout");

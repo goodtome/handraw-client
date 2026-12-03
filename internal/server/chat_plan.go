@@ -26,6 +26,8 @@ type chatPlanSelected struct {
 	Layout        string   `json:"layout"`
 	Colors        []string `json:"colors"`
 	Color         string   `json:"color"`
+	SkipColor     bool     `json:"skipColor,omitempty"`
+	ColorEnabled  *bool    `json:"colorEnabled,omitempty"`
 	Tones         []string `json:"tones"`
 	Tone          string   `json:"tone"`
 	Moods         []string `json:"moods"`
@@ -35,6 +37,10 @@ type chatPlanSelected struct {
 	Whitespace    string   `json:"whitespace"`
 	Audience      string   `json:"audience"`
 	BusinessScene string   `json:"businessScene"`
+}
+
+func (sel chatPlanSelected) skipColor() bool {
+	return sel.SkipColor || (sel.ColorEnabled != nil && !*sel.ColorEnabled)
 }
 
 type chatPlanRequest struct {
@@ -143,22 +149,28 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			}
 			hist = append(hist, map[string]string{"role": role, "content": content})
 		}
+		selectedPayload := map[string]any{
+			"style1":        body.Selected.Style1,
+			"style2":        body.Selected.Style2,
+			"layout":        body.Selected.Layout,
+			"colors":        body.Selected.Colors,
+			"tones":         body.Selected.Tones,
+			"moods":         body.Selected.Moods,
+			"mode":          body.Selected.Mode,
+			"ratio":         body.Selected.Ratio,
+			"whitespace":    body.Selected.Whitespace,
+			"audience":      body.Selected.Audience,
+			"businessScene": body.Selected.BusinessScene,
+		}
+		if body.Selected.skipColor() {
+			selectedPayload["colors"] = []string{}
+			selectedPayload["skipColor"] = true
+			selectedPayload["colorEnabled"] = false
+		}
 		req := map[string]any{
-			"message": body.Message,
-			"history": hist,
-			"selected": map[string]any{
-				"style1":        body.Selected.Style1,
-				"style2":        body.Selected.Style2,
-				"layout":        body.Selected.Layout,
-				"colors":        body.Selected.Colors,
-				"tones":         body.Selected.Tones,
-				"moods":         body.Selected.Moods,
-				"mode":          body.Selected.Mode,
-				"ratio":         body.Selected.Ratio,
-				"whitespace":    body.Selected.Whitespace,
-				"audience":      body.Selected.Audience,
-				"businessScene": body.Selected.BusinessScene,
-			},
+			"message":  body.Message,
+			"history":  hist,
+			"selected": selectedPayload,
 		}
 		if body.DesignRequest {
 			req["designRequest"] = true
@@ -318,7 +330,11 @@ func normalizeChatSelected(sel chatPlanSelected) chatPlanSelected {
 	sel.Audience = strings.TrimSpace(sel.Audience)
 	sel.BusinessScene = strings.TrimSpace(sel.BusinessScene)
 
-	if len(sel.Colors) == 0 && strings.TrimSpace(sel.Color) != "" {
+	if sel.skipColor() {
+		sel.SkipColor = true
+		sel.Color = ""
+		sel.Colors = []string{}
+	} else if len(sel.Colors) == 0 && strings.TrimSpace(sel.Color) != "" {
 		for _, tok := range strings.FieldsFunc(sel.Color, func(r rune) bool { return r == ',' || r == '+' || r == '，' }) {
 			if t := strings.TrimSpace(tok); t != "" {
 				sel.Colors = append(sel.Colors, t)
@@ -409,23 +425,34 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 		}
 		layoutCatalog = append(layoutCatalog, fmt.Sprintf("%s(%s)", l.ID, l.Name))
 	}
+	skipColor := body.Selected.skipColor()
 	var colorCatalog []string
-	for i, c := range p.Colors {
-		if i >= 24 {
-			break
+	if !skipColor {
+		for i, c := range p.Colors {
+			if i >= 24 {
+				break
+			}
+			colorCatalog = append(colorCatalog, fmt.Sprintf("%s(%s)", c.ID, c.NameZh))
 		}
-		colorCatalog = append(colorCatalog, fmt.Sprintf("%s(%s)", c.ID, c.NameZh))
 	}
 
 	multiTurnReminder := ""
 	if len(body.History) > 0 {
 		multiTurnReminder = "\n【多轮语义判别提醒】当前会话存在历史记录。请结合上下文语境准确区分：（a）只有当用户明显针对上一轮方案提修改（如“把背景换成海边”“第2张字少点”）时才设 intent=\"edit\"；（b）若用户发来一篇待拆分的笔记/多要点内容并要求分段输出图片，设 intent=\"multi\" 与 kind=\"multi\"；（c）若用户发来的是一段全新的独立单图画面、场景或长短提示词（即使文本内含“换”“改”“保留”等字眼，如台词“换位思考”），必须设 intent=\"preserve_input\" 并原样保留用户输入，严禁改写。"
 	}
+	colorRule := ""
+	colorSchemaVal := `["主题色编号"]`
+	colorCatalogLine := "\n可选主题色示例：" + strings.Join(colorCatalog, "、")
+	if skipColor {
+		colorRule = "\n【主题色已关闭】用户已在界面关闭主题色开关：严禁推荐、补齐或填写任何主题色，common.colors 必须始终返回空数组 []，且不要在 items[].subject 中额外强加主题色编号。"
+		colorSchemaVal = "[]"
+		colorCatalogLine = ""
+	}
 	sys := fmt.Sprintf(`你是「手绘风」主题策划与配方搭配助手。
 核心铁律（必须严格遵守）：
 1. 不要在提示词里设计画面！画面设计（构图、镜头视角、光影布局、人物动作姿态、道具摆设、前景中景背景细节、视觉隐喻）完全是生图模型的事情。
 2. 由你语义裁决意图 intent（最高原则：尽量原样保留用户输入，除非用户明确提出设计/拆分/修改请求）：
-   - 无论用户输入很短（如“云中雀”“猫”）还是很长（如自带分镜、【画面：...】【文字：...】【留白：...】、对白、文案脚本），只要用户没有明确要求你设计、规划、润色、写海报文案、拆分多张或修改上一轮方案，就必须设为 intent="preserve_input"、kind="single"，只从目录补齐未选的画风/主题色，并原原本本把用户输入放入 items[0].subject，严禁概括、压缩、改写或脑补！
+   - 无论用户输入很短（如“云中雀”“猫”）还是很长（如自带分镜、【画面：...】【文字：...】【留白：...】、对白、文案脚本），只要用户没有明确要求你设计、规划、润色、写海报文案、拆分多张或修改上一轮方案，就必须设为 intent="preserve_input"、kind="single"，只从目录补齐未选的画风%s，并原原本本把用户输入放入 items[0].subject，严禁概括、压缩、改写或脑补！
    - 当 intent="preserve_input" 且用户输入里已经自带明确画面/文字/留白要求时，items[0].layout 必须留空 ""，不要强行套用社媒排版图型覆盖用户构图。
    - 只有当用户明确提出设计请求（如要求设计主题、写海报文案、拆多张套图），才设为 intent="design" 或 intent="multi"，且只细化主题要点或拆分主题，不要替生图模型设计镜头光影。
    - 若有历史对话（多轮模式）：基于上下文语义判断用户最新消息是在修改上一轮方案（intent="edit"）还是发出全新的独立主题/画面输入（intent="preserve_input"）。
@@ -434,7 +461,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
    - 输出几张（2~12 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
    - 若只是单幅主题或单幅场景描述且无需拆图，设 kind="single"，items 只包含 1 项。
 4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；未指定时再从可选目录推荐最匹配的编号。无明确结构化版式需求时 items[].layout 优先留空 ""。
-5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s
+5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s%s
 6. 只返回严格 JSON，不要包含 Markdown 代码块或多余解释，结构如下：
 {
   "intent": "preserve_input" | "design" | "edit" | "multi",
@@ -445,7 +472,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
     "style2": "可选第二画风编号或空字符串",
     "mode": "graphic-text" | "pure-image" | "poster",
     "ratio": "3:4",
-    "colors": ["主题色编号"]
+    "colors": %s
   },
   "items": [
     {
@@ -459,12 +486,19 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
   ]
 }
 可选画风示例：%s
-可选图型示例：%s
-可选主题色示例：%s`,
+可选图型示例：%s%s`,
+		func() string {
+			if skipColor {
+				return ""
+			}
+			return "/主题色"
+		}(),
 		multiTurnReminder,
+		colorRule,
+		colorSchemaVal,
 		strings.Join(styleCatalog, "、"),
 		strings.Join(layoutCatalog, "、"),
-		strings.Join(colorCatalog, "、"),
+		colorCatalogLine,
 	)
 
 	msgs := []providers.ChatMessage{{Role: "system", Content: sys}}
@@ -674,20 +708,25 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	}
 
 	// Colors.
-	rawColors := sel.Colors
-	if len(rawColors) == 0 {
-		rawColors = resp.Common.Colors
-	}
-	validColors := make([]string, 0, len(rawColors))
-	colorNames := make([]string, 0, len(rawColors))
-	for _, cid := range rawColors {
-		if c, ok := p.Color(strings.TrimSpace(cid)); ok {
-			validColors = append(validColors, c.ID)
-			colorNames = append(colorNames, firstStr(c.NameZh, c.ID))
+	if sel.skipColor() {
+		resp.Common.Colors = []string{}
+		resp.Common.ColorNames = []string{}
+	} else {
+		rawColors := sel.Colors
+		if len(rawColors) == 0 {
+			rawColors = resp.Common.Colors
 		}
+		validColors := make([]string, 0, len(rawColors))
+		colorNames := make([]string, 0, len(rawColors))
+		for _, cid := range rawColors {
+			if c, ok := p.Color(strings.TrimSpace(cid)); ok {
+				validColors = append(validColors, c.ID)
+				colorNames = append(colorNames, firstStr(c.NameZh, c.ID))
+			}
+		}
+		resp.Common.Colors = validColors
+		resp.Common.ColorNames = colorNames
 	}
-	resp.Common.Colors = validColors
-	resp.Common.ColorNames = colorNames
 
 	// User-only "More Settings" fields (tones, moods, whitespace, audience, businessScene):
 	// Skill planner must NEVER auto-fill them; preserve ONLY what the user explicitly selected (#204, handraw-web#588).

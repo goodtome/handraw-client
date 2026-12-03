@@ -496,3 +496,152 @@ func TestStudioChatPlanVerbatimVsDesignRequest(t *testing.T) {
 		t.Fatalf("expected verbatim local fallback theme without scene boilerplate, got %+v", expandRes)
 	}
 }
+
+func TestStudioChatPlanSkipColor(t *testing.T) {
+	var lastSiteSelected map[string]any
+	var lastRelaySystemPrompt string
+
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/studio/chat-plan" {
+			w.WriteHeader(404)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if sel, ok := body["selected"].(map[string]any); ok {
+			lastSiteSelected = sel
+		}
+		// Simulate an upstream site response that still returns a color;
+		// client normalization must still drop it when skipColor is set.
+		_, _ = w.Write([]byte(`{
+			"ok": true,
+			"kind": "single",
+			"reply": "已规划方案",
+			"common": {
+				"style1": "FA-001",
+				"mode": "graphic-text",
+				"ratio": "3:4",
+				"colors": ["C-15"]
+			},
+			"items": [
+				{"index":1,"title":"秋日茶馆","subject":"秋日午后的老茶馆","layout":"SC-001","ratio":"3:4"}
+			]
+		}`))
+	}))
+	defer mockSite.Close()
+
+	mockRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(404)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) > 0 {
+			lastRelaySystemPrompt = req.Messages[0].Content
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"intent\":\"design\",\"kind\":\"single\",\"reply\":\"已规划\",\"common\":{\"style1\":\"FA-001\",\"mode\":\"graphic-text\",\"ratio\":\"3:4\",\"colors\":[\"C-15\"]},\"items\":[{\"index\":1,\"title\":\"茶馆\",\"subject\":\"秋日茶馆\",\"ratio\":\"3:4\"}]}"}}]}`))
+	}))
+	defer mockRelay.Close()
+
+	srv, _ := setupTestServer(t, mockSite.URL)
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+	h := srv.Handler()
+
+	// 1. Register a custom text provider and verify prompt omits color catalog & response strips colors when skipColor=true (#268).
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id":      "skipcolorrelay",
+		"name":    "跳过主题色测试模型",
+		"kind":    "openai",
+		"purpose": "text",
+		"baseUrl": mockRelay.URL + "/v1",
+		"apiKey":  "sk-test",
+		"enabled": true,
+		"models":  []map[string]any{{"id": "gpt-4o-mini", "name": "GPT-4o Mini"}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatalf("add provider failed: %d %s", rrProv.Code, rrProv.Body.String())
+	}
+
+	rrSkip := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":  "画一张秋日茶馆插画",
+		"modelRef": "skipcolorrelay:gpt-4o-mini",
+		"selected": map[string]any{
+			"style1":       "FA-001",
+			"colors":       []string{"C-15"},
+			"colorEnabled": false,
+			"skipColor":    true,
+		},
+	})
+	if rrSkip.Code != 200 {
+		t.Fatalf("skipColor provider chat-plan failed: %d %s", rrSkip.Code, rrSkip.Body.String())
+	}
+	var skipRes chatPlanResponse
+	if err := json.Unmarshal(rrSkip.Body.Bytes(), &skipRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(skipRes.Common.Colors) != 0 || len(skipRes.Common.ColorNames) != 0 {
+		t.Fatalf("expected empty colors when skipColor=true, got colors=%v names=%v", skipRes.Common.Colors, skipRes.Common.ColorNames)
+	}
+	if strings.Contains(lastRelaySystemPrompt, "可选主题色示例") {
+		t.Fatalf("expected system prompt to omit color catalog when skipColor=true, got:\n%s", lastRelaySystemPrompt)
+	}
+	if !strings.Contains(lastRelaySystemPrompt, "主题色已关闭") {
+		t.Fatalf("expected system prompt to explicitly forbid theme colors when skipColor=true, got:\n%s", lastRelaySystemPrompt)
+	}
+
+	// 2. Normal mode (colorEnabled=true) still includes color catalog and keeps returned valid colors.
+	rrKeep := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":  "画一张秋日茶馆插画",
+		"modelRef": "skipcolorrelay:gpt-4o-mini",
+		"selected": map[string]any{
+			"style1":       "FA-001",
+			"colorEnabled": true,
+		},
+	})
+	if rrKeep.Code != 200 {
+		t.Fatalf("normal provider chat-plan failed: %d %s", rrKeep.Code, rrKeep.Body.String())
+	}
+	var keepRes chatPlanResponse
+	if err := json.Unmarshal(rrKeep.Body.Bytes(), &keepRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(keepRes.Common.Colors) != 1 || keepRes.Common.Colors[0] != "C-15" {
+		t.Fatalf("expected color C-15 preserved when enabled, got %+v", keepRes.Common)
+	}
+	if !strings.Contains(lastRelaySystemPrompt, "可选主题色示例") {
+		t.Fatalf("expected system prompt to include color catalog when enabled")
+	}
+
+	// 3. Logged-in site proxy forwards skipColor=true & colorEnabled=false & empty colors, and clears returned colors.
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_skip_color")
+	rrSite := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message": "秋日茶馆手绘插画",
+		"selected": map[string]any{
+			"style1":       "FA-001",
+			"colors":       []string{"C-15"},
+			"colorEnabled": false,
+		},
+	})
+	if rrSite.Code != 200 {
+		t.Fatalf("site skipColor chat-plan failed: %d %s", rrSite.Code, rrSite.Body.String())
+	}
+	var siteRes chatPlanResponse
+	if err := json.Unmarshal(rrSite.Body.Bytes(), &siteRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(siteRes.Common.Colors) != 0 || len(siteRes.Common.ColorNames) != 0 {
+		t.Fatalf("expected site skipColor response to strip colors, got %+v", siteRes.Common)
+	}
+	if lastSiteSelected["skipColor"] != true || lastSiteSelected["colorEnabled"] != false {
+		t.Fatalf("expected site payload to forward skipColor=true and colorEnabled=false, got %#v", lastSiteSelected)
+	}
+	if fwdColors, ok := lastSiteSelected["colors"].([]any); !ok || len(fwdColors) != 0 {
+		t.Fatalf("expected site payload colors to be empty when skipped, got %#v", lastSiteSelected["colors"])
+	}
+}

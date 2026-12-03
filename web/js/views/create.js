@@ -28,6 +28,22 @@ import {
   studioSession,
 } from "./studio-controls.js";
 
+const COLOR_ENABLED_STORAGE_KEY = "handraw_studio_color_enabled_v1";
+
+function readColorEnabledPref() {
+  try {
+    return localStorage.getItem(COLOR_ENABLED_STORAGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function writeColorEnabledPref(enabled) {
+  try {
+    localStorage.setItem(COLOR_ENABLED_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {}
+}
+
 export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts = {}) {
   const customClass = opts?.className || "";
   const sel = el("select", {
@@ -280,6 +296,7 @@ export async function renderCreate(root, ctx, params = {}) {
     fusion: false,
     layout: "",
     color: "",
+    colorEnabled: readColorEnabledPref(),
     tone: "",
     mood: "",
     mode: "",
@@ -312,6 +329,11 @@ export async function renderCreate(root, ctx, params = {}) {
   });
   root = session.root;
   const state = session.state;
+  if (state.colorEnabled === undefined) {
+    state.colorEnabled = readColorEnabledPref();
+  }
+  const isColorEnabled = () => state.colorEnabled !== false;
+  const activeColor = () => (isColorEnabled() ? (state.color || "") : "");
   state.recentRuns = recentRes.items || state.recentRuns || [];
 
   // Apply incoming route handoff params (from Home, Atlas, Works, Plugins, etc.)
@@ -321,16 +343,27 @@ export async function renderCreate(root, ctx, params = {}) {
     } else if (params.recipe || params.style || params.preset) {
       state.directPrompt = false;
     }
+    let hasExplicitColorHandoff = false;
     for (const key of ["style", "style2", "layout", "color", "tone", "mood", "mode", "ratio", "resolution", "modelRef", "textModelRef", "parentId", "groupId", "forkOf", "forkTitle"]) {
       const value = params[key] ?? p[key];
-      if (value !== undefined) state[key] = value;
+      if (value !== undefined) {
+        state[key] = value;
+        if (key === "color" && String(value || "").trim()) hasExplicitColorHandoff = true;
+      }
     }
     if (p.styleIds) {
       state.style = p.styleIds[0] || "";
       state.style2 = p.styleIds[1] || "";
     }
     if (p.layoutId !== undefined) state.layout = p.layoutId;
-    if (p.colors) state.color = Array.isArray(p.colors) ? (p.colors[0] || "") : String(p.colors || "");
+    if (p.colors) {
+      state.color = Array.isArray(p.colors) ? (p.colors[0] || "") : String(p.colors || "");
+      if (String(state.color || "").trim()) hasExplicitColorHandoff = true;
+    }
+    if (hasExplicitColorHandoff) {
+      state.colorEnabled = true;
+      writeColorEnabledPref(true);
+    }
     if (p.tones) state.tone = Array.isArray(p.tones) ? (p.tones[0] || "") : String(p.tones || "");
     if (params.recipe?.id) state.recipeId = params.recipe.id;
     if (params.refs || params.editImage) state.refs = Array.isArray(params.refs) ? [...params.refs] : [params.editImage];
@@ -425,6 +458,10 @@ export async function renderCreate(root, ctx, params = {}) {
     state.fusion = Boolean(state.style2);
     state.layout = r.layoutId || "";
     state.color = r.colors?.[0] || "";
+    if (state.color) {
+      state.colorEnabled = true;
+      writeColorEnabledPref(true);
+    }
     state.tone = r.tones?.[0] || "";
     state.mood = (Array.isArray(r.moods) && r.moods[0]) || r.mood || "";
     if (r.whitespace !== undefined) state.whitespace = r.whitespace || "";
@@ -469,12 +506,13 @@ export async function renderCreate(root, ctx, params = {}) {
   let syncSiteModelGuard = () => {};
 
   const controls = recipeControls(state, { styles, layouts, colors, tones }, () => {
+    writeColorEnabledPref(isColorEnabled());
     syncSiteModelGuard();
     renderSelectedSlot();
     if (!currentTurn()) renderOutput();
     refreshQuote();
     session.persist();
-  }, { hasDefaultStyle: false });
+  }, { hasDefaultStyle: false, colorToggle: true });
 
   const resChoices = choices("分辨率", [["1k", "1K"], ["2k", "2K"], ["4k", "4K"]], state.resolution, (v) => {
     state.resolution = v;
@@ -1182,7 +1220,7 @@ export async function renderCreate(root, ctx, params = {}) {
       style: state.style,
       style2: state.fusion ? state.style2 : "",
       layout: state.layout,
-      color: state.color,
+      color: activeColor(),
       tone: state.tone,
       mode: state.mode,
       ratio: state.ratio,
@@ -1446,7 +1484,8 @@ export async function renderCreate(root, ctx, params = {}) {
     const styleObj = state.style ? styles.find((x) => x.number === state.style) : null;
     const style2Obj = state.fusion && state.style2 ? styles.find((x) => x.number === state.style2) : null;
     const layoutObj = state.layout ? layouts.find((x) => x.id === state.layout) : null;
-    const colorObj = state.color ? colors.find((x) => x.id === state.color) : null;
+    const currentColorId = activeColor();
+    const colorObj = currentColorId ? colors.find((x) => x.id === currentColorId) : null;
     const toneObj = state.tone ? tones.find((x) => x.id === state.tone) : null;
 
     const previewChips = [
@@ -1972,20 +2011,23 @@ export async function renderCreate(root, ctx, params = {}) {
       if (isLogoLayout(state.layout, layouts)) {
         state.mode = "pure-image";
       }
-      state.color = rnd.color?.id || "";
+      if (isColorEnabled()) {
+        state.color = rnd.color?.id || "";
+      }
       state.tone = rnd.tone?.id || "";
       syncLeftControls();
       renderSelectedSlot();
       if (!currentTurn()) renderOutput();
       session.persist();
 
+      const rolledColor = activeColor();
       const res = await api("POST", "/api/create/inspiration-themes", {
         style: state.style,
         styleName: resourceName(rnd.style || styles.find((x) => x.number === state.style)),
         layout: state.layout,
         layoutName: resourceName(rnd.layout || layouts.find((x) => x.id === state.layout)),
-        color: state.color,
-        colorName: resourceName(rnd.color || colors.find((x) => x.id === state.color)),
+        color: rolledColor,
+        colorName: rolledColor ? resourceName(rnd.color || colors.find((x) => x.id === rolledColor)) : "",
         tone: state.tone,
         toneName: resourceName(rnd.tone || tones.find((x) => x.id === state.tone)),
         exclude: prevTexts,
@@ -2017,7 +2059,7 @@ export async function renderCreate(root, ctx, params = {}) {
       name: "",
       styleIds: [stCode, state.fusion ? state.style2 : ""].filter(Boolean),
       layoutId: state.layout,
-      colors: state.color ? [state.color] : [],
+      colors: activeColor() ? [activeColor()] : [],
       tones: state.tone ? [state.tone] : [],
       moods: state.mood ? [state.mood] : [],
       whitespace: state.whitespace || "",
@@ -2074,7 +2116,7 @@ export async function renderCreate(root, ctx, params = {}) {
     }
     if (common.mode) state.mode = common.mode;
     if (common.ratio) state.ratio = common.ratio;
-    if (!state.color && common.colors?.length) state.color = common.colors[0];
+    if (isColorEnabled() && !state.color && common.colors?.length) state.color = common.colors[0];
     // User-only "More Settings" fields (tone/mood/whitespace/audience/businessScene)
     // are never auto-populated by Skill planning (#204, handraw-web#588).
     syncLeftControls();
@@ -2211,6 +2253,7 @@ export async function renderCreate(root, ctx, params = {}) {
     renderOutput();
 
     try {
+      const colorOn = isColorEnabled();
       const plan = await api("POST", "/api/studio/chat-plan", {
         message,
         history,
@@ -2219,7 +2262,9 @@ export async function renderCreate(root, ctx, params = {}) {
           style1: state.style || "",
           style2: state.fusion ? (state.style2 || "") : "",
           layout: (state.mode === "pure-image" && !isLogoLayout(state.layout, layouts)) ? "" : (state.layout || ""),
-          colors: state.color ? splitTokens(state.color) : [],
+          colors: colorOn && state.color ? splitTokens(state.color) : [],
+          colorEnabled: colorOn,
+          skipColor: !colorOn,
           tones: state.tone ? [state.tone] : [],
           moods: state.mood ? splitTokens(state.mood) : [],
           mode: state.mode || "",
@@ -2320,7 +2365,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const effectiveStyle = state.style || common.style1 || freeFallbackStyle;
       const effectiveStyle2 = state.fusion ? (state.style2 || "") : "";
       const effectiveMode = state.mode || common.mode || "graphic-text";
-      const effectiveColor = state.color || (common.colors?.[0] || "");
+      const effectiveColor = isColorEnabled() ? (state.color || (common.colors?.[0] || "")) : "";
       const effectiveTone = state.tone || "";
       const baseExtra = extraInstructions(state);
       payloadItems = targetItems.map((it) => {

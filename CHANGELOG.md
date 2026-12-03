@@ -2,6 +2,15 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.32 (2026-12-03)
+
+### Features
+- **Fixed Persona IP Reference Images & Per-Slide Smart Ref Planning (#273)**: adds optional fixed IP character reference images (1–3 images + appearance description) inside the Canvas Persona node (persisted with saved custom personas and merged with optional external Reference nodes), 4 IP appearance modes (`auto` / `cover_summary` / `all` / `none`), per-slide `useRef` + `refReason` LLM slide planning, strict per-slide ref delivery during image generation (never leaking character refs onto pure checklist/comparison slides), and 1-click per-slide `🪪 带 IP` / `📄 纯画面` overrides in the slide editor.
+- **Hierarchical L0/L1/L2 Batch Progress & Post Collection Drawer (#274)**: refactors the right-hand Canvas batch drawer into a sticky L0 control header, compact L1 master directory (status filters, focus-safe keyword search, active/issue spotlight jump bar, single-cover rows, and 15-item pagination for large batches), and focused L2 single-topic detail view (prev/next review navigation, 3-column image grid with `P# · IP` corner tags, copy preview, slide editor, and automatic Topic #1 focus on canary pause).
+
+### Fixes
+- **Full Canvas Topics List & Accurate Recoverable Banner (#272)**: removes the 5-item truncation in the Canvas Topics node (scrollable full list with `#1..#N` indices, `已选 X/N 篇 · Y 图` counts, and bulk `全选 / 全不选` controls), and stops `GET /api/canvas/batches?recoverable=1` and the top banner from alerting on actively running or currently open batches.
+
 ## v0.6.31 (2026-12-03)
 
 ### Features

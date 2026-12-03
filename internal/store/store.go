@@ -501,6 +501,18 @@ func (d *DB) SoftDeleteRun(id string) error {
 	return d.UpdateRun(id, map[string]any{"deleted_at": Now()})
 }
 
+// CountActiveRunsInDir returns how many non-deleted runs share the exact same
+// output directory (#263). Used by workDelete to avoid moving a shared workflow
+// or daily studio folder when deleting a single run.
+func (d *DB) CountActiveRunsInDir(dir string) (int, error) {
+	if strings.TrimSpace(dir) == "" {
+		return 0, nil
+	}
+	var n int
+	err := d.sql.QueryRow(`SELECT COUNT(*) FROM runs WHERE deleted_at = '' AND dir = ?`, dir).Scan(&n)
+	return n, err
+}
+
 // ---------- docs ----------
 
 type Doc struct {

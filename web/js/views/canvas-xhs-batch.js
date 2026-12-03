@@ -1,4 +1,5 @@
-import { api, clear, closeModal, el, localImg, packImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, localImg, packImg, showModal, toast } from "../api.js";
+import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { buildGroupedModelSelect } from "./create.js";
@@ -1312,6 +1313,12 @@ export function createXhsBatchController({
         onClick: () => resumeBatch(batchId, runnerNode),
       }, batch.status === "paused_canary" ? "✅ 首篇满意，继续跑剩余" : batch.status === "paused_plan_review" ? "✅ 确认分镜，开始出图" : "▶ 继续执行") : null,
       (stats.done + stats.partial > 0) ? el("button", { type: "button", class: "btn btn-sm", onClick: () => exportAllBatchPosts(batchId) }, "📦 批量导出") : null,
+      (detail.outputRelDir || detail.outputDir) ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "在文件管理器中打开本批次图片根目录",
+        onClick: () => revealWorkPath({ relDir: detail.outputRelDir || "", path: detail.outputDir || "", create: true }),
+      }, "📂 打开批次目录") : null,
       (isPaused && runnerNode) ? el("button", {
         type: "button",
         class: "btn btn-sm",
@@ -1346,6 +1353,15 @@ export function createXhsBatchController({
         el("span", { class: "muted mono" }, `配图 ${stats.doneImages}/${stats.totalImages}`)
       ),
       batch.pauseReason ? el("div", { class: "pc-xhs-pause-note" }, batch.pauseReason) : null,
+      detail.outputDir ? el("div", { class: "pc-dir-bar", style: { marginTop: "0" } },
+        el("span", { class: "pc-dir-bar-path mono", title: detail.outputDir }, `📁 ${detail.outputDir}`),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { padding: "1px 6px", fontSize: "10.5px" },
+          onClick: async () => toast((await copyText(detail.outputDir)) ? "已复制批次目录路径" : "复制失败"),
+        }, "复制路径")
+      ) : null,
       headerActions
     );
 
@@ -1387,6 +1403,26 @@ export function createXhsBatchController({
       const postObj = it.postId ? posts[it.postId] : null;
       const imgs = runObj?.images || [];
 
+      const doneImgs = imgs.filter((im) => im.status === "done" && (im.path || im.thumb));
+      const openTopicLightbox = (clickedIm) => {
+        const list = doneImgs.length ? doneImgs : [clickedIm].filter(Boolean);
+        const startIdx = Math.max(0, list.findIndex((x) => (clickedIm?.id && x.id === clickedIm.id) || (clickedIm?.path && x.path === clickedIm.path)));
+        openMediaLightbox({
+          items: list.map((x, k) => ({
+            path: x.path || x.thumb,
+            thumb: x.thumb || x.path,
+            title: x.theme || `${it.topic || `第 ${idx + 1} 篇`} · 图 ${k + 1}`,
+            width: x.width || 0,
+            height: x.height || 0,
+            imageId: x.id || "",
+            runId: it.runId || "",
+            raw: x,
+          })),
+          index: startIdx,
+          title: it.topic || `第 ${idx + 1} 篇`,
+        });
+      };
+
       const thumbStrip = imgs.length
         ? el("div", { class: "pc-xhs-thumb-strip" },
             ...imgs.map((im, iIdx) => {
@@ -1395,7 +1431,8 @@ export function createXhsBatchController({
                   src: localImg(im.thumb || im.path, 240),
                   alt: `图 ${iIdx + 1}`,
                   loading: "lazy",
-                  title: im.theme || `图 ${iIdx + 1}`,
+                  title: `${im.theme || `图 ${iIdx + 1}`}（点击放大查看，支持缩放与左右翻页）`,
+                  onClick: () => openTopicLightbox(im),
                 });
               }
               return el("div", { class: "pc-xhs-thumb-slot " + (im.status === "failed" ? "is-failed" : "") },
@@ -1447,6 +1484,12 @@ export function createXhsBatchController({
           class: "btn btn-sm btn-primary",
           onClick: () => ctx.go("works", { tab: "posts", openPost: postObj.id }),
         }, "📱 预览/编辑笔记") : null,
+        (it.runId && doneImgs.length > 0) ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "打开本篇图片存放目录",
+          onClick: () => revealWorkPath({ runId: it.runId }),
+        }, "📂 打开目录") : null,
         (!isRunning && (it.status === "partial" || it.status === "failed")) ? el("button", {
           type: "button",
           class: "btn btn-sm",

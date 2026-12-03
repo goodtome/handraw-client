@@ -1,4 +1,5 @@
-import { api, clear, cloneData, closeModal, el, hasOwn, localImg, money, onEvent, packImg, showModal, toast } from "../api.js";
+import { api, clear, cloneData, closeModal, copyText, el, hasOwn, localImg, money, onEvent, packImg, showModal, toast } from "../api.js";
+import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import {
   findLockedPaidAssets,
   maybeHandleAssetLockedError,
@@ -551,6 +552,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     const freshGraph = blankGraph(catalog);
     state = {
       docId: requestedDocId,
+      workspaceKey: uid("wf"),
+      outputRelDir: "",
+      outputDir: "",
       name: "未命名画布",
       nameManual: false,
       autoTitlePromptSig: "",
@@ -598,10 +602,13 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function loadDocObj(doc) {
     state.docId = doc.id || "";
+    state.workspaceKey = doc.id || uid("wf");
     state.name = doc.name || "未命名画布";
     state.nameManual = Boolean(doc.name && !isPlaceholderCanvasTitle(doc.name));
     state.autoTitlePromptSig = "";
     const d = typeof doc.data === "string" ? JSON.parse(doc.data) : (doc.data || {});
+    state.outputRelDir = typeof d.outputRelDir === "string" ? d.outputRelDir.trim() : "";
+    state.outputDir = "";
     state.graph = normalizeGraphData(d, catalog, recipes);
     state.assistantRecommendedStyles = normalizeRecommendedStyles(d.recommendedStyles, catalog);
     state.assistantRecBarDismissed = false;
@@ -1042,6 +1049,24 @@ export async function renderCanvas(host, ctx, params = {}) {
       renderDrawer();
     },
   }, "📊 批跑进度");
+  function resolveCanvasOutputTarget() {
+    if (state.outputRelDir) return { relDir: state.outputRelDir, create: true };
+    if (state.outputDir) return { path: state.outputDir };
+    const outRun = (state.graph?.nodes || [])
+      .filter((n) => n.type === "output" && n.runId)
+      .map((n) => state.runsById.get(n.runId))
+      .find((r) => r?.id);
+    if (outRun?.id) return { runId: outRun.id };
+    if (state.activeRun?.id) return { runId: state.activeRun.id };
+    return { relDir: "工作流", create: true };
+  }
+
+  const openDirBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "打开当前工作流的本地图片存放目录",
+    onClick: () => revealWorkPath(resolveCanvasOutputTarget()),
+  }, "📂 输出目录");
   const historyBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
@@ -1114,6 +1139,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       quickAddRefBtn,
       addNodeBtn,
       batchDrawerBtn,
+      openDirBtn,
       historyBtn,
       previewBtn,
       runAllBtn
@@ -1658,15 +1684,39 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   // ==================== Shared Reference List Editor (with Roles & Purpose Note) ====================
   function openImageLightbox(imgPath, titleText, extraActions = []) {
-    showModal(titleText || "大图预览",
-      el("div", { class: "col", style: { alignItems: "center", gap: "10px" } },
-        el("img", { src: localImg(imgPath), alt: titleText || "", style: { maxWidth: "100%", maxHeight: "70vh", borderRadius: "8px" } })
-      ),
-      [
-        ...extraActions,
-        el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭"),
-      ]
-    );
+    openMediaLightbox({
+      items: [{ path: imgPath, title: titleText || "大图预览" }],
+      index: 0,
+      title: titleText || "大图预览",
+      extraActions,
+    });
+  }
+
+  function openRunImageLightbox(runObj, clickedIm, sourceNode = null) {
+    const doneImgs = (runObj?.images || []).filter((x) => x.status === "done" && (x.path || x.thumb));
+    const list = doneImgs.length ? doneImgs : [clickedIm].filter(Boolean);
+    const startIdx = Math.max(0, list.findIndex((x) => (clickedIm?.id && x.id === clickedIm.id) || (clickedIm?.path && x.path === clickedIm.path)));
+    openMediaLightbox({
+      items: list.map((x, idx) => ({
+        path: x.path || x.thumb,
+        thumb: x.thumb || x.path,
+        title: x.theme || `${runObj?.title || "画布生成图"} #${idx + 1}`,
+        width: x.width || 0,
+        height: x.height || 0,
+        imageId: x.id || "",
+        runId: runObj?.id || "",
+        raw: x,
+      })),
+      index: startIdx,
+      title: runObj?.title || "成品预览",
+      extraActions: (cur, close) => [
+        cur?.raw ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => { close(); promoteImageToReferenceNode(cur.raw, sourceNode); },
+        }, "🔁 设为参考图节点") : null,
+      ],
+    });
   }
 
   function openRefPickerForList(currentList, { defaultRole = "", defaultNote = "", title = "选择画布参考图", onPicked } = {}) {
@@ -2470,19 +2520,16 @@ export async function renderCanvas(host, ctx, params = {}) {
               el("img", {
                 src: localImg(im.thumb || im.path),
                 alt: im.theme || "成品图",
-                title: "点击查看大图",
-                onClick: () => openImageLightbox(im.path, im.theme || "成品预览", [
-                  el("button", {
-                    type: "button",
-                    class: "btn",
-                    onClick: () => { closeModal(); promoteImageToReferenceNode(im, node); },
-                  }, "🔁 设为参考图节点"),
-                ]),
+                title: "点击放大查看（支持缩放与左右翻页）",
+                onPointerdown: (e) => e.stopPropagation(),
+                onClick: (e) => { e.stopPropagation(); openRunImageLightbox(nodeRun, im, node); },
               }),
+              el("span", { class: "pc-out-thumb-zoomhint", "aria-hidden": "true" }, "🔍 放大"),
               el("button", {
                 type: "button",
                 class: "pc-out-thumb-refbtn",
                 title: "将此图转为新的参考图节点继续迭代",
+                onPointerdown: (e) => e.stopPropagation(),
                 onClick: (e) => { e.stopPropagation(); promoteImageToReferenceNode(im, node); },
               }, "🔁 设参考")
             ));
@@ -2505,12 +2552,23 @@ export async function renderCanvas(host, ctx, params = {}) {
         body.appendChild(el("div", { class: "pc-out-results" },
           el("div", { class: "pc-out-results-head" },
             el("span", null, activeCnt > 0 ? `绘制中 ${doneCnt}/${imgs.length}` : `最近结果 ${doneCnt}/${imgs.length}${failCnt ? ` · 失败 ${failCnt}` : ""}`),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              style: { padding: "1px 6px", fontSize: "10.5px" },
-              onClick: () => { state.activeRun = nodeRun; state.activePanel = "history"; renderDrawer(); },
-            }, "全部结果 →")
+            el("div", { class: "row", style: { gap: "4px" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                style: { padding: "1px 6px", fontSize: "10.5px" },
+                title: "在文件管理器中打开图片存放目录",
+                onPointerdown: (e) => e.stopPropagation(),
+                onClick: (e) => { e.stopPropagation(); revealWorkPath({ runId: nodeRun.id }); },
+              }, "📂 目录"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                style: { padding: "1px 6px", fontSize: "10.5px" },
+                onPointerdown: (e) => e.stopPropagation(),
+                onClick: () => { state.activeRun = nodeRun; state.activePanel = "history"; renderDrawer(); },
+              }, "全部结果 →")
+            )
           ),
           thumbs
         ));
@@ -3416,13 +3474,27 @@ export async function renderCanvas(host, ctx, params = {}) {
     drawerBody.append(
       el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "6px" } },
         el("strong", null, run.title || "画布生成结果"),
-        el("div", { class: "row", style: { gap: "4px" } },
+        el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
+          el("button", { type: "button", class: "btn btn-sm", title: "在文件管理器中打开图片存放目录", onClick: () => revealWorkPath({ runId: run.id }) }, "📂 打开目录"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => exportRun("xiaohongshu") }, "📕 3:4"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => exportRun("zip") }, "📦 ZIP"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("works", { openRun: run.id }) }, "☁ 发布")
         )
       )
     );
+    if (run.dir) {
+      drawerBody.append(
+        el("div", { class: "pc-dir-bar" },
+          el("span", { class: "pc-dir-bar-path mono", title: run.dir }, `📁 ${run.dir}`),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { padding: "1px 6px", fontSize: "10.5px" },
+            onClick: async () => toast((await copyText(run.dir)) ? "已复制存放路径" : "复制失败"),
+          }, "复制路径")
+        )
+      );
+    }
     const gallery = el("div", { class: "pc-gallery" });
     (run.images || []).forEach((im, idx) => {
       const card = el("article", null,
@@ -3433,15 +3505,12 @@ export async function renderCanvas(host, ctx, params = {}) {
         card.appendChild(el("img", {
           src: localImg(im.thumb || im.path),
           alt: im.theme || "",
-          onClick: () => openImageLightbox(im.path, im.theme || "大图预览", [
-            el("button", {
-              type: "button",
-              class: "btn",
-              onClick: () => { closeModal(); promoteImageToReferenceNode(im); },
-            }, "🔁 设为参考图节点"),
-          ]),
+          title: "点击放大查看（支持缩放与左右翻页）",
+          onClick: () => openRunImageLightbox(run, im),
         }));
         card.appendChild(el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => openRunImageLightbox(run, im) }, "🔍 放大"),
+          el("button", { type: "button", class: "btn btn-sm", title: "打开目录并高亮选中这张图片", onClick: () => revealWorkPath({ runId: run.id, path: im.path || "" }) }, "📂 定位"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`).then(() => toast("已复制到剪贴板")) }, "📋 复制"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => promoteImageToReferenceNode(im) }, "🔁 设为参考图节点")
         ));
@@ -3519,6 +3588,9 @@ export async function renderCanvas(host, ctx, params = {}) {
   // ==================== Actions ====================
   function newCanvas() {
     state.docId = "";
+    state.workspaceKey = uid("wf");
+    state.outputRelDir = "";
+    state.outputDir = "";
     state.name = "未命名画布";
     state.nameManual = false;
     state.autoTitlePromptSig = "";
@@ -3705,6 +3777,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           panX: state.panX,
           panY: state.panY,
           scale: state.scale,
+          ...(state.outputRelDir ? { outputRelDir: state.outputRelDir } : {}),
           ...(state.assistantRecommendedStyles?.length ? { recommendedStyles: state.assistantRecommendedStyles } : {}),
         },
       });
@@ -3930,6 +4003,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       const res = await api("POST", "/api/generate", {
         mode: "canvas",
         title: runTitle,
+        groupId: state.docId || state.workspaceKey || "",
+        groupTitle: state.name || runTitle || "画布工作流",
+        outputRelDir: state.outputRelDir || "",
         modelRef: effModel,
         resolution: effRes,
         confirmed,
@@ -3941,6 +4017,26 @@ export async function renderCanvas(host, ctx, params = {}) {
           el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); runItems(items, true, targetOut, true); } }, "确认生成"),
         ]);
         return;
+      }
+      const prevOutputRelDir = state.outputRelDir || "";
+      if (res.outputRelDir) state.outputRelDir = res.outputRelDir;
+      if (res.dir) state.outputDir = res.dir;
+      if (state.docId && state.outputRelDir && state.outputRelDir !== prevOutputRelDir) {
+        // Persist bound workflow folder silently so reopening this canvas keeps using the same folder (#263).
+        void api("PUT", `/api/docs/canvas/${encodeURIComponent(state.docId)}`, {
+          name: state.name || "未命名画布",
+          data: {
+            format: 2,
+            nodes: state.graph.nodes,
+            edges: state.graph.edges,
+            view: state.view,
+            panX: state.panX,
+            panY: state.panY,
+            scale: state.scale,
+            outputRelDir: state.outputRelDir,
+            ...(state.assistantRecommendedStyles?.length ? { recommendedStyles: state.assistantRecommendedStyles } : {}),
+          },
+        }).catch(() => {});
       }
       const runObj = { ...res.run, images: res.images || [] };
       upsertRun(runObj);

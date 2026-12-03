@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -196,11 +197,28 @@ func (r *XHSBatchRunner) computeStats(b *XHSBatchDoc) batchSummaryStats {
 	return st
 }
 
+func batchOutputRelDir(b *XHSBatchDoc) string {
+	if b == nil {
+		return ""
+	}
+	folder := sanitizeName(firstNRunes(firstStr(b.Title, b.Persona.Name, "小红书批量笔记"), 24))
+	if folder == "" {
+		folder = "小红书批量笔记"
+	}
+	return filepath.ToSlash(filepath.Join("工作流", folder+"_"+strings.TrimPrefix(b.ID, "xhsb_")))
+}
+
 func (r *XHSBatchRunner) summaryView(b *XHSBatchDoc) map[string]any {
-	return map[string]any{
+	relDir := batchOutputRelDir(b)
+	out := map[string]any{
 		"batch": b,
 		"stats": r.computeStats(b),
 	}
+	if relDir != "" {
+		out["outputRelDir"] = relDir
+		out["outputDir"] = filepath.Join(settings.Get().WorksDir, filepath.FromSlash(relDir))
+	}
+	return out
 }
 
 func (r *XHSBatchRunner) isRunning(id string) bool {
@@ -1250,6 +1268,10 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 		})
 	}
 
+	topicSub := sanitizeName(firstNRunes(firstStr(it.Topic, fmt.Sprintf("笔记%02d", it.Index+1)), 22))
+	if topicSub == "" {
+		topicSub = fmt.Sprintf("笔记%02d", it.Index+1)
+	}
 	req := generateRequest{
 		Mode:            "canvas",
 		Title:           firstNRunes(it.Topic, 36),
@@ -1259,6 +1281,9 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 		Quality:         b.VisualConfig.Quality,
 		Confirmed:       true,
 		GroupID:         b.ID,
+		GroupTitle:      firstStr(b.Title, b.Persona.Name, "小红书批量笔记"),
+		OutputRelDir:    batchOutputRelDir(b),
+		OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
 		Refs:            b.VisualConfig.Refs,
 		Items:           items,
 	}

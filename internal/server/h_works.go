@@ -229,7 +229,36 @@ func (s *Server) workDelete(w http.ResponseWriter, r *http.Request) (any, error)
 	if run.Dir != "" {
 		trash := filepath.Join(settings.Get().WorksDir, ".trash", run.ID)
 		_ = os.MkdirAll(filepath.Dir(trash), 0o755)
-		_ = os.Rename(run.Dir, trash)
+		remaining, _ := s.DB.CountActiveRunsInDir(run.Dir)
+		if jobs.IsSharedRunMeta(run.Meta) || remaining > 0 {
+			// Shared workflow or daily studio folder (#263): only move files belonging
+			// to this specific run into .trash so sibling runs remain untouched.
+			_ = os.MkdirAll(trash, 0o755)
+			cleanDir := filepath.Clean(run.Dir)
+			moveIfInside := func(p string) {
+				p = strings.TrimSpace(p)
+				if p == "" {
+					return
+				}
+				cleanP := filepath.Clean(p)
+				rel, rErr := filepath.Rel(cleanDir, cleanP)
+				if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+					return
+				}
+				dst := filepath.Join(trash, filepath.Base(cleanP))
+				if _, stErr := os.Stat(dst); stErr == nil {
+					dst = filepath.Join(trash, "t_"+filepath.Base(cleanP))
+				}
+				_ = os.Rename(cleanP, dst)
+			}
+			for _, im := range run.Images {
+				moveIfInside(im.Path)
+				moveIfInside(im.Thumb)
+			}
+			moveIfInside(jobs.RunJSONPath(run))
+		} else {
+			_ = os.Rename(run.Dir, trash)
+		}
 	}
 	return okv, nil
 }
@@ -613,9 +642,16 @@ func (s *Server) workExport(w http.ResponseWriter, r *http.Request) (any, error)
 			f, _ := zw.Create(fmt.Sprintf("%02d%s", i+1, filepath.Ext(im.Path)))
 			_, _ = f.Write(raw)
 		}
-		if b, err := os.ReadFile(filepath.Join(run.Dir, "run.json")); err == nil && body.Format == "zip" {
-			f, _ := zw.Create("run.json")
-			_, _ = f.Write(b)
+		if body.Format == "zip" {
+			metaPath := jobs.RunJSONPath(run)
+			b, err := os.ReadFile(metaPath)
+			if err != nil && metaPath != filepath.Join(run.Dir, "run.json") {
+				b, err = os.ReadFile(filepath.Join(run.Dir, "run.json"))
+			}
+			if err == nil {
+				f, _ := zw.Create("run.json")
+				_, _ = f.Write(b)
+			}
 		}
 		zw.Close()
 		if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
@@ -713,6 +749,66 @@ func (s *Server) workReveal(w http.ResponseWriter, r *http.Request) (any, error)
 				target = clean
 			}
 		}
+	}
+	return map[string]any{"ok": true, "path": target}, s.Host.OpenPath(target)
+}
+
+// workRevealDir opens a workflow or studio directory under WorksDir (#263).
+// Rejects any path escaping WorksDir or targeting internal dot directories.
+func (s *Server) workRevealDir(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		RelDir string `json:"relDir"`
+		Path   string `json:"path"`
+		Create bool   `json:"create"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	worksRoot := filepath.Clean(settings.Get().WorksDir)
+	var target string
+	if rel := strings.TrimSpace(body.RelDir); rel != "" {
+		cleanRel, ok := sanitizeRelDirPath(rel)
+		if !ok {
+			return nil, bad("目录路径不合法")
+		}
+		target = filepath.Join(worksRoot, cleanRel)
+	} else if p := strings.TrimSpace(body.Path); p != "" {
+		clean := filepath.Clean(p)
+		rel, rErr := filepath.Rel(worksRoot, clean)
+		if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return nil, bad("只允许打开作品存储目录内的文件夹")
+		}
+		for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+			if strings.HasPrefix(seg, ".") && seg != "." {
+				return nil, bad("不允许打开内部隐藏目录")
+			}
+		}
+		target = clean
+	} else {
+		target = worksRoot
+	}
+	if _, stErr := os.Stat(target); stErr != nil {
+		if body.Create {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return nil, err
+			}
+		} else {
+			// Fall back to parent or WorksDir if the specific folder hasn't been created yet.
+			parent := filepath.Dir(target)
+			if _, pErr := os.Stat(parent); pErr == nil {
+				rel, rErr := filepath.Rel(worksRoot, parent)
+				if rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+					target = parent
+				} else {
+					target = worksRoot
+				}
+			} else {
+				target = worksRoot
+			}
+		}
+	}
+	if s.Host == nil {
+		return map[string]any{"ok": true, "path": target}, nil
 	}
 	return map[string]any{"ok": true, "path": target}, s.Host.OpenPath(target)
 }

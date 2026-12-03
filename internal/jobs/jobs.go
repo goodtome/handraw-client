@@ -1130,7 +1130,73 @@ func success(s string) bool {
 	return false
 }
 
-// save writes the original and a thumbnail next to run.json.
+// IsSharedRunMeta returns true when a run stores its images inside a shared
+// workflow or daily studio directory alongside other runs (#263).
+func IsSharedRunMeta(meta json.RawMessage) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	var m struct {
+		SharedDir bool `json:"sharedDir"`
+	}
+	return json.Unmarshal(meta, &m) == nil && m.SharedDir
+}
+
+// RunJSONPath returns the metadata file path for a run: dedicated run folders
+// keep `run.json` beside the images, while shared workflow/studio folders tuck
+// metadata into `.meta/<runId>.json` so the user only sees clean image files (#263).
+func RunJSONPath(run store.Run) string {
+	if strings.TrimSpace(run.Dir) == "" {
+		return ""
+	}
+	if IsSharedRunMeta(run.Meta) {
+		return filepath.Join(run.Dir, ".meta", run.ID+".json")
+	}
+	return filepath.Join(run.Dir, "run.json")
+}
+
+func shortRunToken(runID string) string {
+	clean := strings.TrimSpace(runID)
+	if idx := strings.LastIndex(clean, "_"); idx >= 0 && idx+1 < len(clean) {
+		clean = clean[idx+1:]
+	}
+	var b strings.Builder
+	for _, r := range clean {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			b.WriteRune(r)
+		}
+	}
+	s := b.String()
+	if len(s) > 4 {
+		s = s[len(s)-4:]
+	}
+	if s == "" {
+		return "0000"
+	}
+	return s
+}
+
+func sanitizeFileLabel(s string, maxRunes int) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range strings.TrimSpace(s) {
+		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			r = '_'
+		}
+		b.WriteRune(r)
+		count++
+		if count >= maxRunes {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "._-")
+}
+
+// save writes the original and a thumbnail next to run.json (or with unique
+// time-prefixed filenames inside a shared workflow/studio folder, #263).
 func (m *Manager) save(im store.Image, data []byte, cost int) error {
 	run, err := m.DB.GetRun(im.RunID)
 	if err != nil {
@@ -1141,7 +1207,19 @@ func (m *Manager) save(im store.Image, data []byte, cost int) error {
 		return err
 	}
 	ext := sniffExt(data)
-	name := fmt.Sprintf("%02d%s", im.Idx+1, ext)
+	shared := IsSharedRunMeta(run.Meta)
+	baseName := fmt.Sprintf("%02d", im.Idx+1)
+	if shared {
+		stamp := time.Now().Format("150405")
+		short := shortRunToken(run.ID)
+		label := sanitizeFileLabel(firstNonEmptyStr(im.Theme, run.Title), 14)
+		if label != "" {
+			baseName = fmt.Sprintf("%s_%s_%s_%02d", stamp, label, short, im.Idx+1)
+		} else {
+			baseName = fmt.Sprintf("%s_%s_%02d", stamp, short, im.Idx+1)
+		}
+	}
+	name := baseName + ext
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return err
@@ -1153,7 +1231,7 @@ func (m *Manager) save(im store.Image, data []byte, cost int) error {
 		w, h = cfg.Width, cfg.Height
 	}
 	if t, err := makeThumb(data, 480); err == nil {
-		tp := filepath.Join(dir, ".thumbs", fmt.Sprintf("%02d.jpg", im.Idx+1))
+		tp := filepath.Join(dir, ".thumbs", baseName+".jpg")
 		_ = os.MkdirAll(filepath.Dir(tp), 0o755)
 		if os.WriteFile(tp, t, 0o644) == nil {
 			thumb = tp
@@ -1291,7 +1369,14 @@ func WriteRunJSON(db *store.DB, runID string) error {
 	}
 	out["images"] = imgs
 	b, _ := json.MarshalIndent(out, "", "  ")
-	return os.WriteFile(filepath.Join(run.Dir, "run.json"), b, 0o644)
+	target := RunJSONPath(run)
+	if target == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(target, b, 0o644)
 }
 
 // NewID returns a sortable random id with a prefix.

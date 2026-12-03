@@ -331,8 +331,8 @@ func TestProviderGenerateAndIdempotentPublish(t *testing.T) {
 	if _, err := os.Stat(finished.Images[0].Path); err != nil {
 		t.Fatalf("generated image missing on disk: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(finished.Dir, "run.json")); err != nil {
-		t.Fatalf("run.json missing: %v", err)
+	if _, err := os.Stat(jobs.RunJSONPath(finished)); err != nil {
+		t.Fatalf("run metadata missing (%s): %v", jobs.RunJSONPath(finished), err)
 	}
 	// Generation must NOT auto-publish to the site.
 	if pubCalls.Load() != 0 {

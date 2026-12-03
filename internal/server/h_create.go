@@ -848,6 +848,9 @@ type generateRequest struct {
 	Count                 int              `json:"count"` // variants for single
 	Confirmed             bool             `json:"confirmed"`
 	GroupID               string           `json:"groupId"`
+	GroupTitle            string           `json:"groupTitle"`
+	OutputRelDir          string           `json:"outputRelDir"`
+	OutputSubDir          string           `json:"outputSubDir"`
 	ParentID              string           `json:"parentId"`
 	ForkOf                string           `json:"forkOf"`
 	Recipe                json.RawMessage  `json:"recipe"`
@@ -1218,21 +1221,34 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	}
 
 	runID := jobs.NewID("run")
-	dir := jobs.RunDir(runID)
+	dir, outputRelDir, sharedDir := resolveRunStorage(body, runID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
+	}
+	auxDir := dir
+	if sharedDir {
+		auxDir = filepath.Join(dir, ".meta")
+		_ = os.MkdirAll(auxDir, 0o755)
 	}
 	maskPath := ""
 	if body.MaskDataURL != "" {
 		if mBytes, err := decodeDataURL(body.MaskDataURL); err == nil {
-			maskPath = filepath.Join(dir, "mask.png")
+			maskName := "mask.png"
+			if sharedDir {
+				maskName = runID + "_mask.png"
+			}
+			maskPath = filepath.Join(auxDir, maskName)
 			_ = os.WriteFile(maskPath, mBytes, 0o644)
 		}
 	}
 	guidePath := ""
 	if body.AnnotatedGuideDataURL != "" {
 		if gBytes, err := decodeDataURL(body.AnnotatedGuideDataURL); err == nil {
-			guidePath = filepath.Join(dir, "annotated_guide"+sniffImageExt(gBytes))
+			guideName := "annotated_guide" + sniffImageExt(gBytes)
+			if sharedDir {
+				guideName = runID + "_" + guideName
+			}
+			guidePath = filepath.Join(auxDir, guideName)
 			_ = os.WriteFile(guidePath, gBytes, 0o644)
 		}
 	}
@@ -1268,6 +1284,12 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		if body.AutoSharePrice > 0 {
 			metaObj["autoSharePrice"] = body.AutoSharePrice
 		}
+		if sharedDir {
+			metaObj["sharedDir"] = true
+		}
+		if outputRelDir != "" {
+			metaObj["outputRelDir"] = outputRelDir
+		}
 		runMeta, _ = json.Marshal(metaObj)
 		defaultRunTitle = "直出创作"
 	} else {
@@ -1297,7 +1319,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			body.Resolution,
 			body.Quality,
 		)
-		if len(refMetaList) > 0 || body.AutoShareSkip || body.AutoSharePrice > 0 {
+		if len(refMetaList) > 0 || body.AutoShareSkip || body.AutoSharePrice > 0 || sharedDir || outputRelDir != "" {
 			metaMap := map[string]any{}
 			if len(refMetaList) > 0 {
 				metaMap["refs"] = refMetaList
@@ -1307,6 +1329,12 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			}
 			if body.AutoSharePrice > 0 {
 				metaMap["autoSharePrice"] = body.AutoSharePrice
+			}
+			if sharedDir {
+				metaMap["sharedDir"] = true
+			}
+			if outputRelDir != "" {
+				metaMap["outputRelDir"] = outputRelDir
 			}
 			runMeta, _ = json.Marshal(metaMap)
 		}
@@ -1462,7 +1490,100 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		s.Jobs.Enqueue(im.ID)
 	}
 	run.Images = imgs
-	return map[string]any{"run": run, "images": imgs}, nil
+	resp := map[string]any{"run": run, "images": imgs, "dir": dir}
+	if outputRelDir != "" {
+		resp["outputRelDir"] = outputRelDir
+	}
+	return resp, nil
+}
+
+// sanitizeRelDirPath validates a relative output directory under WorksDir,
+// rejecting absolute paths, drive letters, parent traversal, and dot-prefixed
+// internal folders such as .trash or .meta (#263).
+func sanitizeRelDirPath(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if filepath.IsAbs(s) || strings.HasPrefix(s, "/") || strings.HasPrefix(s, `\`) {
+		return "", false
+	}
+	if len(s) >= 2 && s[1] == ':' {
+		return "", false
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) == 0 || len(parts) > 6 {
+		return "", false
+	}
+	cleaned := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+			return "", false
+		}
+		safe := sanitizeName(firstNRunes(seg, 48))
+		if safe == "" || safe == "." || safe == ".." {
+			return "", false
+		}
+		cleaned = append(cleaned, safe)
+	}
+	return filepath.Join(cleaned...), true
+}
+
+func shortStorageToken(raw string) string {
+	clean := strings.TrimSpace(raw)
+	if idx := strings.LastIndex(clean, "_"); idx >= 0 && idx+1 < len(clean) {
+		clean = clean[idx+1:]
+	}
+	var b strings.Builder
+	for _, r := range clean {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			b.WriteRune(r)
+		}
+	}
+	s := b.String()
+	if len(s) > 6 {
+		s = s[len(s)-6:]
+	}
+	if s == "" {
+		return "000000"
+	}
+	return s
+}
+
+// resolveRunStorage determines the output directory and whether multiple runs
+// share that directory (#263):
+//   - canvas (normal): flat single folder `WorksDir/工作流/<画布名>_<短ID>` (shared=true)
+//   - canvas (batch topic with OutputSubDir): `WorksDir/工作流/<批次名>_<短ID>/<01_主题>` (shared=false)
+//   - single / quick / edit (Studio): flat daily folder `WorksDir/生图工作台/<YYYY-MM-DD>` (shared=true)
+//   - series / article / compare: dedicated `WorksDir/<YYYY-MM-DD>/<runId>` (shared=false)
+func resolveRunStorage(body generateRequest, runID string) (dir string, relDir string, shared bool) {
+	worksRoot := settings.Get().WorksDir
+	mode := strings.ToLower(strings.TrimSpace(body.Mode))
+	switch mode {
+	case "canvas":
+		baseRel, ok := sanitizeRelDirPath(body.OutputRelDir)
+		if !ok {
+			label := sanitizeName(firstNRunes(firstStr(body.GroupTitle, body.Title, "画布工作流"), 24))
+			if label == "" {
+				label = "画布工作流"
+			}
+			tok := shortStorageToken(firstStr(body.GroupID, runID))
+			baseRel = filepath.Join("工作流", label+"_"+tok)
+		}
+		if subRaw := strings.TrimSpace(body.OutputSubDir); subRaw != "" {
+			if sub := sanitizeName(firstNRunes(subRaw, 28)); sub != "" {
+				rel := filepath.Join(baseRel, sub)
+				return filepath.Join(worksRoot, rel), filepath.ToSlash(rel), false
+			}
+		}
+		return filepath.Join(worksRoot, baseRel), filepath.ToSlash(baseRel), true
+	case "single", "quick", "edit":
+		rel := filepath.Join("生图工作台", time.Now().Format("2006-01-02"))
+		return filepath.Join(worksRoot, rel), filepath.ToSlash(rel), true
+	default:
+		return jobs.RunDir(runID), "", false
+	}
 }
 
 func (s *Server) seriesPlan(w http.ResponseWriter, r *http.Request) (any, error) {

@@ -1,4 +1,5 @@
 import { api, clear, closeModal, el, galleryImg, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
+import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
 import {
   computeResolutionHint,
@@ -1642,6 +1643,14 @@ export async function renderCreate(root, ctx, params = {}) {
       stageBox.appendChild(el("div", { class: "sc-stage-actions" },
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
           el("button", { type: "button", class: "btn btn-sm", onClick: () => openLightbox(item) }, "🔍 放大预览"),
+          (item.runId || item.path)
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "打开存放目录并高亮选中这张图片",
+                onClick: () => revealWorkPath({ runId: item.runId || "", path: item.path || "" }),
+              }, "📂 打开目录")
+            : null,
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -1874,20 +1883,23 @@ export async function renderCreate(root, ctx, params = {}) {
   }
 
   function openLightbox(item) {
-    const body = el("div", { class: "col", style: { alignItems: "center", gap: "8px" } },
-      el("img", { src: localImg(item.path), alt: item.title || "", style: { maxWidth: "100%", maxHeight: "72vh", borderRadius: "8px" } }),
-      el("div", { class: "muted mono", style: { fontSize: "12px" } }, item.path)
-    );
-    showModal(item.title || "大图预览", body, [
-      item.runId
-        ? el("button", {
-            type: "button",
-            class: "btn",
-            onClick: async () => { await api("POST", `/api/works/${encodeURIComponent(item.runId)}/reveal`).catch(() => {}); },
-          }, "在目录中打开")
-        : null,
-      el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭"),
-    ].filter(Boolean));
+    const turn = currentTurn();
+    const doneList = (turn?.items || []).filter((x) => x.status === "done" && x.path);
+    const list = doneList.length ? doneList : [item].filter((x) => x?.path);
+    const startIdx = Math.max(0, list.findIndex((x) => (item?.imageId && x.imageId === item.imageId) || (item?.path && x.path === item.path)));
+    openMediaLightbox({
+      items: list.map((x, idx) => ({
+        path: x.path,
+        thumb: x.thumb || x.path,
+        title: x.title || x.subject || `图 ${idx + 1}`,
+        width: x.width || 0,
+        height: x.height || 0,
+        imageId: x.imageId || "",
+        runId: x.runId || "",
+      })),
+      index: startIdx,
+      title: item?.title || "大图预览",
+    });
   }
 
   // ---------- Actions: Resolution Hint, Dice, Recipe, Export, Cancel, Plan & Generate ----------

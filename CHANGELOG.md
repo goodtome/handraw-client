@@ -2,6 +2,19 @@
 
 All notable changes to `handraw-client` are documented in this file.
 
+## v0.6.31 (2026-12-03)
+
+### Features
+- **Unified workflow/studio folders & shared zoomable lightbox (#263)**: saves canvas workflows into `WorksDir/工作流/<画布名>_<短ID>/` and studio generations into `WorksDir/生图工作台/<YYYY-MM-DD>/`, adds safe shared-directory deletion, `POST /api/works/reveal-dir` / open-folder buttons across views, and a shared zoomable/keyboard-navigable image lightbox (`web/js/lightbox.js`).
+- **Canvas wire-drop compatible node quick-connect menu (#267)**: dragging a wire from an output or input port onto empty canvas opens a context-aware menu listing compatible downstream/upstream nodes (e.g. pulling from Parameters offers Output, Copy, etc.) and auto-wires on selection.
+- **Studio theme color toggle (#268)**: adds a theme color toggle in Studio controls so users can skip Skill color recommendations on demand.
+- **Canvas Persona custom blank mode, niche-based naming & delete (#269, #271)**: adds `✨ 其他（自定义空白身份）` to clear the Persona form for custom input, automatically detaches built-in presets on edit, defaults saved persona/canvas/batch titles to `博主身份定位`, and adds a confirmation-guarded `🗑` delete button for saved `[我的]` personas.
+
+### Fixes
+- **Legacy resource pack upgrade & online style/layout resolution (#264, #270)**: prevents `InstallBundled` from downgrading newer builtin packs back to legacy date-stamped packs, self-heals hybrid builtin packs on startup so styles like `FC-033` / `FI-035` load reliably, and resolves online-added / online-updated official styles & layouts during generation.
+- **Dismissable & cancelable canvas batch recovery banner (#266)**: fixes `.pc-xhs-recover-banner[hidden]` visibility, persists dismissal, and adds an explicit `结束任务` cancel action.
+- **Client-side pre-flight permission guards & log fixes (#262)**: adds pre-flight permission checks before generation and resolves recent client log errors.
+
 ## v0.6.30 (2026-12-02)
 
 ### Features

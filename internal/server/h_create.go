@@ -30,7 +30,7 @@ import (
 )
 
 func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error) {
-	p, err := s.pack()
+	p, err := s.packWithOnlineOfficial(r.Context(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -82,23 +82,34 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 			hasCommunity = true
 		}
 	}
-	if prot, meta := s.inspectProtectedResource(r.Context(), "style", localIn.Style); prot {
-		markProtected(meta)
-		preview["styleImage"] = meta.Image
-		preview["styleName"] = firstStr(meta.Name, meta.Code)
-		localIn.Style = ""
+	inspectLocalProtected := func() {
+		if prot, meta := s.inspectProtectedResource(r.Context(), "style", localIn.Style); prot {
+			markProtected(meta)
+			preview["styleImage"] = meta.Image
+			preview["styleName"] = firstStr(meta.Name, meta.Code)
+			localIn.Style = ""
+		}
+		if prot, meta := s.inspectProtectedResource(r.Context(), "style", localIn.Style2); prot {
+			markProtected(meta)
+			preview["style2Image"] = meta.Image
+			preview["style2Name"] = firstStr(meta.Name, meta.Code)
+			localIn.Style2 = ""
+		}
+		if prot, meta := s.inspectProtectedResource(r.Context(), "layout", localIn.Layout); prot {
+			markProtected(meta)
+			preview["layoutImage"] = meta.Image
+			preview["layoutName"] = firstStr(meta.Name, meta.Code)
+			localIn.Layout = ""
+		}
 	}
-	if prot, meta := s.inspectProtectedResource(r.Context(), "style", localIn.Style2); prot {
-		markProtected(meta)
-		preview["style2Image"] = meta.Image
-		preview["style2Name"] = firstStr(meta.Name, meta.Code)
-		localIn.Style2 = ""
-	}
-	if prot, meta := s.inspectProtectedResource(r.Context(), "layout", localIn.Layout); prot {
-		markProtected(meta)
-		preview["layoutImage"] = meta.Image
-		preview["layoutName"] = firstStr(meta.Name, meta.Code)
-		localIn.Layout = ""
+	inspectLocalProtected()
+	// If a requested style/layout is missing from the cached pack, do a one-shot live
+	// refresh so newly published online official styles/layouts work immediately (#270).
+	if s.Site != nil && !packHasInputResources(p, localIn.Style, localIn.Style2, localIn.Layout) {
+		if freshP, fErr := s.packWithOnlineOfficial(r.Context(), true); fErr == nil && freshP != nil {
+			p = freshP
+		}
+		inspectLocalProtected()
 	}
 	if s.isLogoLayout(r.Context(), firstStr(localIn.Layout, in.Layout)) {
 		localIn.Mode = "pure-image"
@@ -878,7 +889,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 }
 
 func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map[string]any, error) {
-	p, err := s.pack()
+	p, err := s.packWithOnlineOfficial(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -942,6 +953,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	totalUnlockCost := 0
 	firstLockedMsg := ""
 	refreshedLockedOnce := false
+	refreshedCatalogOnce := false
 	for _, it := range body.Items {
 		iRefs, iRefDir, iMetas := resolveItemRefsAndDirective(body.Refs, body.RefMeta, it, "")
 		itemRefsList = append(itemRefsList, iRefs)
@@ -982,72 +994,89 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		// Enforce site-model-only generation for community/exclusive protected resources (#162).
 		localBuildIn := in
 		usesProtectedResource := false
-		for _, chk := range []struct {
-			kind  string
-			id    string
-			clear func()
-		}{
-			{"style", localBuildIn.Style, func() { localBuildIn.Style = "" }},
-			{"style", localBuildIn.Style2, func() { localBuildIn.Style2 = "" }},
-			{"layout", localBuildIn.Layout, func() { localBuildIn.Layout = "" }},
-		} {
-			if chk.id == "" {
-				continue
+		checkItemProtected := func() error {
+			for _, chk := range []struct {
+				kind  string
+				id    string
+				clear func()
+			}{
+				{"style", localBuildIn.Style, func() { localBuildIn.Style = "" }},
+				{"style", localBuildIn.Style2, func() { localBuildIn.Style2 = "" }},
+				{"layout", localBuildIn.Layout, func() { localBuildIn.Layout = "" }},
+			} {
+				if chk.id == "" {
+					continue
+				}
+				if prot, meta := s.inspectProtectedResource(ctx, chk.kind, chk.id); prot {
+					usesProtectedResource = true
+					scopeLabel := "社区受保护"
+					scopeShort := "社区"
+					if meta.Source == "exclusive" {
+						scopeLabel = "官网独占"
+						scopeShort = "官网独占"
+					}
+					if !isSite {
+						return &apiError{
+							Status: http.StatusForbidden,
+							Code:   "site_model_required",
+							Msg:    fmt.Sprintf("%s资源 %s《%s》已隐藏提示词，仅支持通过网站生图模型生成，请切换为网站模型后再试", scopeLabel, meta.Code, meta.Name),
+						}
+					}
+					if !s.Site.LoggedIn() {
+						return site.ErrNotLoggedIn
+					}
+					if !meta.Known || (!meta.Unlocked && !meta.IsMine) {
+						// Re-check live unlock status once so a purchase made on the website
+						// takes effect immediately instead of being blocked by a stale cache (#207).
+						if !refreshedLockedOnce {
+							refreshedLockedOnce = true
+							if _, freshMeta := s.inspectProtectedResourceFresh(ctx, chk.kind, chk.id); freshMeta.Known {
+								meta = freshMeta
+							}
+						} else if _, cachedFresh := s.inspectProtectedResource(ctx, chk.kind, chk.id); cachedFresh.Known {
+							meta = cachedFresh
+						}
+					}
+					if meta.Known && !meta.Unlocked && !meta.IsMine {
+						label := "画风"
+						if chk.kind == "layout" {
+							label = "图型"
+						}
+						cost := max(1, meta.UnlockCost)
+						key := strings.ToUpper(strings.TrimSpace(meta.Code))
+						if key != "" && !seenLocked[key] {
+							seenLocked[key] = true
+							totalUnlockCost += cost
+							lockedAssets = append(lockedAssets, map[string]any{
+								"code":       meta.Code,
+								"name":       meta.Name,
+								"kind":       chk.kind,
+								"unlockCost": cost,
+								"source":     meta.Source,
+							})
+							if firstLockedMsg == "" {
+								firstLockedMsg = fmt.Sprintf("尚未解锁%s%s %s《%s》（需 %d 积分），确认后可一键解锁并继续生成", scopeShort, label, meta.Code, meta.Name, cost)
+							}
+						}
+					}
+					// Never build or concatenate hidden community prompt locally; website injects it server-side.
+					chk.clear()
+				}
 			}
-			if prot, meta := s.inspectProtectedResource(ctx, chk.kind, chk.id); prot {
-				usesProtectedResource = true
-				scopeLabel := "社区受保护"
-				scopeShort := "社区"
-				if meta.Source == "exclusive" {
-					scopeLabel = "官网独占"
-					scopeShort = "官网独占"
-				}
-				if !isSite {
-					return nil, &apiError{
-						Status: http.StatusForbidden,
-						Code:   "site_model_required",
-						Msg:    fmt.Sprintf("%s资源 %s《%s》已隐藏提示词，仅支持通过网站生图模型生成，请切换为网站模型后再试", scopeLabel, meta.Code, meta.Name),
-					}
-				}
-				if !s.Site.LoggedIn() {
-					return nil, site.ErrNotLoggedIn
-				}
-				if !meta.Known || (!meta.Unlocked && !meta.IsMine) {
-					// Re-check live unlock status once so a purchase made on the website
-					// takes effect immediately instead of being blocked by a stale cache (#207).
-					if !refreshedLockedOnce {
-						refreshedLockedOnce = true
-						if _, freshMeta := s.inspectProtectedResourceFresh(ctx, chk.kind, chk.id); freshMeta.Known {
-							meta = freshMeta
-						}
-					} else if _, cachedFresh := s.inspectProtectedResource(ctx, chk.kind, chk.id); cachedFresh.Known {
-						meta = cachedFresh
-					}
-				}
-				if meta.Known && !meta.Unlocked && !meta.IsMine {
-					label := "画风"
-					if chk.kind == "layout" {
-						label = "图型"
-					}
-					cost := max(1, meta.UnlockCost)
-					key := strings.ToUpper(strings.TrimSpace(meta.Code))
-					if key != "" && !seenLocked[key] {
-						seenLocked[key] = true
-						totalUnlockCost += cost
-						lockedAssets = append(lockedAssets, map[string]any{
-							"code":       meta.Code,
-							"name":       meta.Name,
-							"kind":       chk.kind,
-							"unlockCost": cost,
-							"source":     meta.Source,
-						})
-						if firstLockedMsg == "" {
-							firstLockedMsg = fmt.Sprintf("尚未解锁%s%s %s《%s》（需 %d 积分），确认后可一键解锁并继续生成", scopeShort, label, meta.Code, meta.Name, cost)
-						}
-					}
-				}
-				// Never build or concatenate hidden community prompt locally; website injects it server-side.
-				chk.clear()
+			return nil
+		}
+		if err := checkItemProtected(); err != nil {
+			return nil, err
+		}
+		// One-shot live catalog refresh if a requested style/layout is missing from the
+		// cached pack, so newly published online official styles/layouts work immediately (#270).
+		if !refreshedCatalogOnce && s.Site != nil && !packHasInputResources(p, localBuildIn.Style, localBuildIn.Style2, localBuildIn.Layout) {
+			refreshedCatalogOnce = true
+			if freshP, fErr := s.packWithOnlineOfficial(ctx, true); fErr == nil && freshP != nil {
+				p = freshP
+			}
+			if err := checkItemProtected(); err != nil {
+				return nil, err
 			}
 		}
 		var pr prompt.Result

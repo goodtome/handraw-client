@@ -278,13 +278,18 @@ func Resolve(p *resources.Pack, r Rules, model string, s resources.Style) Decisi
 		}
 	}
 	if d.UseReference {
-		if s.Grid != "" {
+		if s.Grid != "" && !isRemoteImageRef(s.Grid) {
 			d.ReferencePath = s.Grid
-		} else {
+		} else if !isRemoteImageRef(s.Image) {
 			d.ReferencePath = s.Image
 		}
 	}
 	return d
+}
+
+func isRemoteImageRef(ref string) bool {
+	r := strings.ToLower(strings.TrimSpace(ref))
+	return strings.HasPrefix(r, "/files/remote") || strings.HasPrefix(r, "http://") || strings.HasPrefix(r, "https://")
 }
 
 func orDefault(v, d string) string {
@@ -447,6 +452,12 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		layoutPrompt := l.PromptZh
 		if lang != "zh" {
 			layoutPrompt = l.PromptEn
+		}
+		if strings.TrimSpace(layoutPrompt) == "" {
+			layoutPrompt = l.PromptZh
+		}
+		if strings.TrimSpace(layoutPrompt) == "" {
+			layoutPrompt = l.Description
 		}
 		if lang == "zh" {
 			parts = []string{"图型：" + l.Name + "。", "主题：" + in.Theme + "。", "排版要求：" + layoutPrompt}

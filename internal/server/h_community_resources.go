@@ -423,7 +423,42 @@ func (s *Server) communityCatalog(ctx context.Context, force bool) communityCata
 			}
 			if p != nil {
 				if it.Kind == "style" {
-					if _, has := p.Style(code); has {
+					if existing, has := p.Style(code); has {
+						// Propagate online updates to existing official styles in catalog.json
+						// (name or traits/description changed) while keeping local disk images
+						// when unchanged and preserving bundled Reference metadata (#270).
+						newName := strings.TrimSpace(it.Name)
+						newDesc := strings.TrimSpace(firstStr(it.Definition, it.Description))
+						nameChanged := newName != "" && !strings.EqualFold(newName, strings.TrimSpace(existing.GenerationName)) && !strings.EqualFold(newName, strings.TrimSpace(existing.NameZh))
+						descChanged := newDesc != "" && newDesc != strings.TrimSpace(existing.Traits)
+						if !nameChanged && !descChanged {
+							continue
+						}
+						seenCode[code] = true
+						st := existing
+						st.Source = "official"
+						st.UnlockCost = 0
+						st.PromptHidden = false
+						st.SiteModelOnly = false
+						st.Unlocked = true
+						if newName != "" {
+							st.GenerationName = newName
+							st.NameZh = newName
+						}
+						if newDesc != "" {
+							st.Traits = newDesc
+							st.Description = newDesc
+						}
+						if strings.TrimSpace(it.Group) != "" {
+							st.Group, st.GroupCode, st.GroupZh, st.GroupEn = parseExclusiveStyleGroup(it.Group, code)
+						}
+						if rawImg := strings.TrimSpace(it.Image); rawImg != "" {
+							st.RemoteImageURL = rawImg
+							if existing.Image == "" || !strings.EqualFold(strings.TrimPrefix(rawImg, "/"), strings.TrimPrefix(existing.Image, "/")) {
+								st.Image = communityThumbProxyURL(rawImg)
+							}
+						}
+						snap.Styles = append(snap.Styles, st)
 						continue
 					}
 				} else if it.Kind == "layout" {
@@ -615,6 +650,117 @@ func resolveStyleFromSnapshot(p *resources.Pack, snap communityCatalogSnapshot, 
 		}
 	}
 	return resources.Style{}, false
+}
+
+// mergeOnlineOfficialPack overlays free, non-hidden online official styles and
+// layouts from snap onto base so prompt.Build and generation can resolve newly
+// added or online-updated official resources without ever exposing protected
+// exclusive/community prompts (#270).
+func mergeOnlineOfficialPack(base *resources.Pack, snap communityCatalogSnapshot) *resources.Pack {
+	if base == nil || (len(snap.Styles) == 0 && len(snap.Layouts) == 0) {
+		return base
+	}
+	var extraStyles []resources.Style
+	for _, st := range snap.Styles {
+		if st.Source != "official" || st.PromptHidden || st.SiteModelOnly {
+			continue
+		}
+		if existing, has := base.Style(st.Number); has {
+			if existing.Source == "mine" {
+				continue
+			}
+			if strings.TrimSpace(st.Reference) == "" {
+				st.Reference = existing.Reference
+			}
+			if strings.TrimSpace(st.Grid) == "" {
+				st.Grid = existing.Grid
+			}
+			if strings.TrimSpace(st.TraitsEn) == "" {
+				st.TraitsEn = existing.TraitsEn
+			}
+			if strings.TrimSpace(st.Traits) == "" {
+				st.Traits = existing.Traits
+			}
+			if strings.TrimSpace(st.Image) == "" {
+				st.Image = existing.Image
+			}
+		}
+		if strings.TrimSpace(st.Reference) == "" {
+			st.Reference = firstStr(strings.TrimSpace(st.GenerationName), strings.TrimSpace(st.NameZh), strings.TrimSpace(st.Number))
+		}
+		extraStyles = append(extraStyles, st)
+	}
+	var extraLayouts []resources.Layout
+	for _, l := range snap.Layouts {
+		if l.Source != "official" || l.PromptHidden || l.SiteModelOnly {
+			continue
+		}
+		if existing, has := base.Layout(l.ID); has {
+			if existing.Source == "mine" {
+				continue
+			}
+			if strings.TrimSpace(l.NameEn) == "" {
+				l.NameEn = existing.NameEn
+			}
+			if strings.TrimSpace(l.PromptZh) == "" {
+				l.PromptZh = existing.PromptZh
+			}
+			if strings.TrimSpace(l.PromptEn) == "" {
+				l.PromptEn = existing.PromptEn
+			}
+			if len(l.Keywords) == 0 {
+				l.Keywords = existing.Keywords
+			}
+			if strings.TrimSpace(l.Image) == "" {
+				l.Image = existing.Image
+			}
+		}
+		if strings.TrimSpace(l.PromptZh) == "" {
+			l.PromptZh = strings.TrimSpace(l.Description)
+		}
+		if strings.TrimSpace(l.PromptEn) == "" {
+			l.PromptEn = firstStr(strings.TrimSpace(l.PromptZh), strings.TrimSpace(l.Description))
+		}
+		extraLayouts = append(extraLayouts, l)
+	}
+	if len(extraStyles) == 0 && len(extraLayouts) == 0 {
+		return base
+	}
+	return base.WithCustom(extraStyles, extraLayouts)
+}
+
+func (s *Server) packWithOnlineOfficial(ctx context.Context, forceRefresh bool) (*resources.Pack, error) {
+	base, err := s.pack()
+	if err != nil {
+		return nil, err
+	}
+	if s.Site == nil {
+		return base, nil
+	}
+	snap := s.communityCatalog(ctx, forceRefresh)
+	return mergeOnlineOfficialPack(base, snap), nil
+}
+
+func packHasInputResources(p *resources.Pack, style1, style2, layout string) bool {
+	if p == nil {
+		return false
+	}
+	if strings.TrimSpace(style1) != "" {
+		if _, ok := p.Style(style1); !ok {
+			return false
+		}
+	}
+	if strings.TrimSpace(style2) != "" {
+		if _, ok := p.Style(style2); !ok {
+			return false
+		}
+	}
+	if strings.TrimSpace(layout) != "" {
+		if _, ok := p.Layout(layout); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func defaultFreePackStyle(p *resources.Pack, snap communityCatalogSnapshot) resources.Style {

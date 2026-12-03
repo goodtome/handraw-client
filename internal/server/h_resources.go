@@ -538,7 +538,7 @@ func (s *Server) resAssets(w http.ResponseWriter, r *http.Request) (any, error) 
 
 // resRandom is the style dice: random style × layout × color, honoring locks.
 func (s *Server) resRandom(w http.ResponseWriter, r *http.Request) (any, error) {
-	p, err := s.pack()
+	p, err := s.packWithOnlineOfficial(r.Context(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +552,9 @@ func (s *Server) resRandom(w http.ResponseWriter, r *http.Request) (any, error) 
 	} else if len(p.Styles) > 0 {
 		overridden := map[string]bool{}
 		for _, st := range snap.Styles {
-			overridden[strings.ToUpper(strings.TrimSpace(st.Number))] = true
+			if st.PromptHidden || st.SiteModelOnly || ((st.Source == "exclusive" || st.Source == "community") && !st.Unlocked && !st.IsMine) {
+				overridden[strings.ToUpper(strings.TrimSpace(st.Number))] = true
+			}
 		}
 		freePool := make([]resources.Style, 0, len(p.Styles))
 		for _, st := range p.Styles {

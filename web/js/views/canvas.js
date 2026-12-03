@@ -1191,7 +1191,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     el("button", { type: "button", class: "btn btn-sm", onClick: () => { state.selectedEdgeId = ""; drawEdges(); } }, "取消")
   );
   const wireHint = el("p", { class: "pc-wire-hint", "aria-live": "polite" },
-    "按住输出圆点拖拽拉线（或点击连线） · 右键空白快速添节点 · 支持 Ctrl+V 粘贴或拖入图片建参考图节点"
+    "从节点圆点拖线到空白处松手可快速新建并接入节点 · 拖到已有圆点直接连线 · 右键空白添节点 · Ctrl+V 粘贴参考图"
   );
 
   const dropOverlay = el("div", { class: "pc-drop-overlay hidden", "aria-hidden": "true" },
@@ -1204,10 +1204,200 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   const ctxMenuEl = el("div", { class: "pc-ctx-menu", role: "menu", "aria-label": "画布快捷操作", hidden: true });
   let ctxWorldPos = { x: 80, y: 80 };
+  let ctxMenuOpenedAt = 0;
+  let pendingWirePreview = null; // { nodeId, direction: "out"|"in", curX, curY }
   function closeCtxMenu() {
     ctxMenuEl.hidden = true;
+    if (pendingWirePreview) {
+      pendingWirePreview = null;
+      drawEdges();
+      updatePortsHighlight();
+    }
   }
+  function positionCtxMenu(clientX, clientY) {
+    ctxMenuEl.hidden = false;
+    ctxMenuOpenedAt = Date.now();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const mw = ctxMenuEl.offsetWidth || 240;
+    const mh = ctxMenuEl.offsetHeight || 240;
+    ctxMenuEl.style.left = `${Math.max(8, Math.min(clientX, vw - mw - 8))}px`;
+    ctxMenuEl.style.top = `${Math.max(8, Math.min(clientY, vh - mh - 8))}px`;
+    ctxMenuEl.querySelector("button")?.focus();
+  }
+  function nodeShortName(n) {
+    if (!n) return "节点";
+    if (n.type === "reference") return n.title || "参考图";
+    if (n.type === "parameters") return "出图参数";
+    if (n.type === "parameter") return PARAM_LABELS[n.parameter] || "单项参数";
+    if (n.type === "combine") return "参数组合";
+    if (n.type === "output") return "批量出图";
+    if (n.type === "copy") return n.title || "文案生成";
+    if (n.type === "post") return n.title || "笔记";
+    if (n.type === "persona") return n.title || "博主身份";
+    if (n.type === "topics") return n.title || "批量选题";
+    if (n.type === "batch_runner") return n.title || "轮询出图+文";
+    return n.type;
+  }
+  function compatibleCreateEntriesForWire(sourceNode, direction) {
+    if (!sourceNode) return [];
+    const t = sourceNode.type;
+    if (direction === "out") {
+      if (t === "parameters" || t === "reference" || t === "parameter" || t === "combine") {
+        const list = [
+          { type: "output", label: "🚀 批量出图（输出节点）", hint: "设置模型/分辨率并生图", recommended: true },
+          { type: "copy", label: "📝 文案生成", hint: "同步生成小红书/公众号/抖音配文" },
+          { type: "combine", label: "🔀 参数组合", hint: "汇聚多条参数与参考图连线" },
+          { type: "batch_runner", label: "🔁 轮询出图+文", hint: "小红书批量流水线生产" },
+        ];
+        return t === "combine" ? [list[0], list[1], list[3], list[2]] : list;
+      }
+      if (t === "output") {
+        return [
+          { type: "post", label: "📕 笔记节点", hint: "汇聚出图与文案 → 手机预览/导出", recommended: true },
+        ];
+      }
+      if (t === "copy") {
+        return [
+          { type: "post", label: "📕 笔记节点", hint: "汇聚出图与文案 → 手机预览/导出", recommended: true },
+          { type: "batch_runner", label: "🔁 轮询出图+文", hint: "把文案配置接入批量流水线" },
+        ];
+      }
+      if (t === "persona") {
+        return [
+          { type: "topics", label: "📋 批量选题", hint: "AI 按博主身份批量出选题", recommended: true },
+          { type: "batch_runner", label: "🔁 轮询出图+文", hint: "直接连入批量出图+配文工厂" },
+        ];
+      }
+      if (t === "topics") {
+        return [
+          { type: "batch_runner", label: "🔁 轮询出图+文", hint: "逐篇出图+配文并支持断点续跑", recommended: true },
+        ];
+      }
+      return [];
+    }
+    if (t === "output" || t === "copy") {
+      return [
+        { type: "parameters", label: "🎛️ 出图参数", hint: "编辑主题、画风、图型与比例", recommended: true },
+        { type: "reference", label: "🖼️ 参考图", hint: "挂载角色/构图/画风参考图" },
+        { type: "combine", label: "🔀 参数组合", hint: "汇聚多条上游参数与参考图" },
+      ];
+    }
+    if (t === "combine") {
+      return [
+        { type: "parameters", label: "🎛️ 出图参数", hint: "整套主题/画风/图型参数卡", recommended: true },
+        { type: "reference", label: "🖼️ 参考图", hint: "挂载角色/构图/画风参考图" },
+        { type: "parameter", parameter: "style1", label: "🎨 画风方案（单项）", hint: "单独挂一组候选画风对比" },
+        { type: "parameter", parameter: "prompt", label: "✏️ 主题（单项）", hint: "单独挂一组候选画面主题" },
+      ];
+    }
+    if (t === "post") {
+      const hasCopy = state.graph.edges.some((e) => e.to === sourceNode.id && state.graph.nodes.find((n) => n.id === e.from)?.type === "copy");
+      return [
+        { type: "output", label: "🚀 批量出图（输出节点）", hint: "提供笔记配图来源", recommended: true },
+        ...(!hasCopy ? [{ type: "copy", label: "📝 文案生成", hint: "提供笔记标题、正文与标签" }] : []),
+      ];
+    }
+    if (t === "topics") {
+      return [
+        { type: "persona", label: "🪪 博主身份", hint: "设定账号人设、受众与口吻", recommended: true },
+      ];
+    }
+    if (t === "batch_runner") {
+      return [
+        { type: "topics", label: "📋 批量选题", hint: "提供批量选题清单", recommended: true },
+        { type: "persona", label: "🪪 博主身份", hint: "绑定博主身份设定" },
+        { type: "parameters", label: "🎛️ 出图参数", hint: "注入画风/图型/比例参数" },
+        { type: "reference", label: "🖼️ 参考图", hint: "挂载统一角色或风格参考图" },
+        { type: "copy", label: "📝 文案生成", hint: "同步文案平台与口吻配置" },
+      ];
+    }
+    return [];
+  }
+
+  function openWireConnectMenu(sourceNode, direction, clientX, clientY, worldX, worldY) {
+    const createItems = compatibleCreateEntriesForWire(sourceNode, direction);
+    const existingTargets = state.graph.nodes.filter((other) => (
+      other.id !== sourceNode.id
+      && (direction === "out" ? !canConnect(sourceNode.id, other.id) : !canConnect(other.id, sourceNode.id))
+    ));
+    if (!createItems.length && !existingTargets.length) {
+      pendingWirePreview = null;
+      drawEdges();
+      updatePortsHighlight();
+      return;
+    }
+    pendingWirePreview = { nodeId: sourceNode.id, direction, curX: worldX, curY: worldY };
+    drawEdges();
+    updatePortsHighlight();
+
+    clear(ctxMenuEl);
+    ctxMenuEl.appendChild(el("div", { class: "pc-ctx-head" },
+      direction === "out"
+        ? `从「${nodeShortName(sourceNode)}」接入下游节点`
+        : `为「${nodeShortName(sourceNode)}」接入上游节点`
+    ));
+
+    createItems.forEach((it) => {
+      ctxMenuEl.appendChild(el("button", {
+        type: "button",
+        role: "menuitem",
+        class: it.recommended ? "is-recommended" : "",
+        onClick: () => {
+          const dropPos = direction === "out"
+            ? { x: Math.max(16, Math.round(worldX)), y: Math.max(16, Math.round(worldY - 54)) }
+            : { x: Math.max(16, Math.round(worldX - defaultNodeWidth(it.type))), y: Math.max(16, Math.round(worldY - 54)) };
+          pendingWirePreview = null;
+          ctxMenuEl.hidden = true;
+          const created = addNodeOfType(it.type, it.parameter || "", dropPos, { skipRecord: true });
+          if (created) {
+            const fromId = direction === "out" ? sourceNode.id : created.id;
+            const toId = direction === "out" ? created.id : sourceNode.id;
+            if (!canConnect(fromId, toId)) {
+              state.graph.edges.push({ id: uid("edge"), from: fromId, to: toId });
+            }
+          }
+          recordEdit(true);
+        },
+      },
+        el("span", null, it.label, it.recommended ? el("span", { class: "pc-ctx-rec-tag" }, "推荐") : null),
+        it.hint ? el("small", { class: "muted", style: { fontSize: "10.5px" } }, it.hint) : null
+      ));
+    });
+
+    if (existingTargets.length) {
+      if (createItems.length) {
+        ctxMenuEl.appendChild(el("div", { class: "pc-ctx-sep", role: "separator" }));
+      }
+      ctxMenuEl.appendChild(el("div", { class: "pc-ctx-subhead" }, "🔗 连接到画布已有节点"));
+      existingTargets.slice(0, 5).forEach((target) => {
+        ctxMenuEl.appendChild(el("button", {
+          type: "button",
+          role: "menuitem",
+          onClick: () => {
+            pendingWirePreview = null;
+            ctxMenuEl.hidden = true;
+            const fromId = direction === "out" ? sourceNode.id : target.id;
+            const toId = direction === "out" ? target.id : sourceNode.id;
+            const err = canConnect(fromId, toId);
+            if (err) {
+              toast(err);
+              drawEdges();
+              updatePortsHighlight();
+              return;
+            }
+            state.graph.edges.push({ id: uid("edge"), from: fromId, to: toId });
+            recordEdit(true);
+          },
+        }, el("span", null, `🔗 ${nodeShortName(target)}`), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "已有节点")));
+      });
+    }
+
+    positionCtxMenu(clientX, clientY);
+  }
+
   function openCtxMenu(clientX, clientY, worldX, worldY) {
+    pendingWirePreview = null;
     ctxWorldPos = { x: Math.max(16, Math.round(worldX)), y: Math.max(16, Math.round(worldY)) };
     clear(ctxMenuEl);
     const items = [
@@ -1236,14 +1426,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         onClick: () => { closeCtxMenu(); it.fn(); },
       }, el("span", null, it.label), it.hint ? el("small", { class: "muted", style: { fontSize: "10.5px" } }, it.hint) : null));
     });
-    ctxMenuEl.hidden = false;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const mw = ctxMenuEl.offsetWidth || 210;
-    const mh = ctxMenuEl.offsetHeight || 220;
-    ctxMenuEl.style.left = `${Math.max(8, Math.min(clientX, vw - mw - 8))}px`;
-    ctxMenuEl.style.top = `${Math.max(8, Math.min(clientY, vh - mh - 8))}px`;
-    ctxMenuEl.querySelector("button")?.focus();
+    positionCtxMenu(clientX, clientY);
   }
 
   // ==================== Canvas Board & World ====================
@@ -1403,6 +1586,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       recentBtn.setAttribute("aria-expanded", "false");
     }
     if (!ctxMenuEl.hidden && !ctxMenuEl.contains(e.target)) {
+      if (Date.now() - ctxMenuOpenedAt < 120) return;
       closeCtxMenu();
     }
   };
@@ -1611,9 +1795,14 @@ export async function renderCanvas(host, ctx, params = {}) {
       previewWireEl.remove();
       previewWireEl = null;
     }
-    if (!dragWireState?.active) return;
-    const a = portPosition(dragWireState.fromId, "out");
-    const b = { x: dragWireState.curX, y: dragWireState.curY };
+    const activeWire = dragWireState?.active
+      ? { nodeId: dragWireState.nodeId || dragWireState.fromId, direction: dragWireState.direction || "out", curX: dragWireState.curX, curY: dragWireState.curY }
+      : pendingWirePreview;
+    if (!activeWire) return;
+    const isOut = activeWire.direction !== "in";
+    const anchor = portPosition(activeWire.nodeId, isOut ? "out" : "in");
+    const a = isOut ? anchor : { x: activeWire.curX, y: activeWire.curY };
+    const b = isOut ? { x: activeWire.curX, y: activeWire.curY } : anchor;
     const bend = Math.max(45, Math.abs(b.x - a.x) * 0.45);
     const d = `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`;
     previewWireEl = document.createElementNS(svgNS, "path");
@@ -1651,25 +1840,35 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function updatePortsHighlight() {
-    const activeFrom = dragWireState?.active ? dragWireState.fromId : state.connectFrom;
+    const activeDir = dragWireState?.active
+      ? (dragWireState.direction || "out")
+      : (pendingWirePreview ? pendingWirePreview.direction : "out");
+    const activeNode = dragWireState?.active
+      ? (dragWireState.nodeId || dragWireState.fromId)
+      : (pendingWirePreview ? pendingWirePreview.nodeId : state.connectFrom);
     nodesLayer.querySelectorAll("[data-port]").forEach((p) => {
       const nid = p.dataset.node;
       const dir = p.dataset.port;
-      p.setAttribute("aria-pressed", String(dir === "out" && activeFrom === nid));
-      p.classList.toggle("is-available", Boolean(activeFrom && dir === "in" && !canConnect(activeFrom, nid)));
+      p.setAttribute("aria-pressed", String(dir === activeDir && activeNode === nid));
+      const available = activeDir === "out"
+        ? Boolean(activeNode && dir === "in" && !canConnect(activeNode, nid))
+        : Boolean(activeNode && dir === "out" && !canConnect(nid, activeNode));
+      p.classList.toggle("is-available", available);
     });
   }
 
-  function findSnappedInPort(clientX, clientY, fromId) {
-    const direct = document.elementFromPoint(clientX, clientY)?.closest?.('[data-port="in"]');
-    if (direct && direct.dataset.node && !canConnect(fromId, direct.dataset.node)) {
+  function findSnappedPort(clientX, clientY, sourceId, targetDir) {
+    const canLink = (nid) => (targetDir === "in" ? !canConnect(sourceId, nid) : !canConnect(nid, sourceId));
+    const sel = `[data-port="${targetDir}"]`;
+    const direct = document.elementFromPoint(clientX, clientY)?.closest?.(sel);
+    if (direct && direct.dataset.node && canLink(direct.dataset.node)) {
       return direct.dataset.node;
     }
     let bestId = "";
     let bestDist = 28;
-    nodesLayer.querySelectorAll('[data-port="in"]').forEach((p) => {
+    nodesLayer.querySelectorAll(sel).forEach((p) => {
       const nid = p.dataset.node;
-      if (!nid || canConnect(fromId, nid)) return;
+      if (!nid || !canLink(nid)) return;
       const r = p.getBoundingClientRect();
       const cx = r.left + r.width / 2;
       const cy = r.top + r.height / 2;
@@ -1680,6 +1879,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
     });
     return bestId;
+  }
+
+  function findSnappedInPort(clientX, clientY, fromId) {
+    return findSnappedPort(clientX, clientY, fromId, "in");
   }
 
   // ==================== Shared Reference List Editor (with Roles & Purpose Note) ====================
@@ -2214,15 +2417,17 @@ export async function renderCanvas(host, ctx, params = {}) {
       const hasIn = node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner";
       const hasOut = node.type !== "post" && node.type !== "batch_runner";
       if (hasIn) {
+        let suppressInClick = false;
         const inPort = el("button", {
           type: "button",
           class: "pc-port pc-port-in" + (state.graph.edges.some((e) => e.to === node.id) ? " is-linked" : ""),
           dataset: { port: "in", node: node.id },
-          title: "输入锚点：点击完成连线或拖线至此",
+          title: "输入锚点：按住向左拖线快速接入上游节点，或点击完成连线",
           "aria-label": `${titleText}输入锚点`,
           onClick: (e) => {
             e.stopPropagation();
-            if (!state.connectFrom) return toast("请先点击或按住上游节点右侧的输出圆点拉线");
+            if (suppressInClick) { suppressInClick = false; return; }
+            if (!state.connectFrom) return toast("请先从上游节点右侧输出圆点拖线，或按住此圆点向左拖出上游节点");
             const err = canConnect(state.connectFrom, node.id);
             if (err) return toast(err);
             state.graph.edges.push({ id: uid("edge"), from: state.connectFrom, to: node.id });
@@ -2230,6 +2435,58 @@ export async function renderCanvas(host, ctx, params = {}) {
             recordEdit(true);
           },
         }, el("span"));
+
+        inPort.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          closeCtxMenu();
+          const sx = e.clientX;
+          const sy = e.clientY;
+          dragWireState = { nodeId: node.id, direction: "in", startX: sx, startY: sy, curX: 0, curY: 0, active: false };
+          const onMove = (me) => {
+            if (!dragWireState) return;
+            if (!dragWireState.active && Math.hypot(me.clientX - sx, me.clientY - sy) > 5) {
+              dragWireState.active = true;
+              state.connectFrom = "";
+              updatePortsHighlight();
+            }
+            if (dragWireState.active) {
+              const wp = clientToWorld(me.clientX, me.clientY);
+              dragWireState.curX = wp.x;
+              dragWireState.curY = wp.y;
+              drawPreviewWire();
+            }
+          };
+          const onUp = (ue) => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
+            if (dragWireState?.active) {
+              suppressInClick = true;
+              const targetId = findSnappedPort(ue.clientX, ue.clientY, node.id, "out");
+              const dropWp = clientToWorld(ue.clientX, ue.clientY);
+              dragWireState = null;
+              if (targetId && !canConnect(targetId, node.id)) {
+                state.graph.edges.push({ id: uid("edge"), from: targetId, to: node.id });
+                recordEdit(true);
+              } else {
+                const boardRect = scrollBoard.getBoundingClientRect();
+                const inBoard = ue.clientX >= boardRect.left && ue.clientX <= boardRect.right && ue.clientY >= boardRect.top && ue.clientY <= boardRect.bottom;
+                if (inBoard) {
+                  openWireConnectMenu(node, "in", ue.clientX, ue.clientY, dropWp.x, dropWp.y);
+                } else {
+                  drawEdges();
+                  updatePortsHighlight();
+                }
+              }
+            } else {
+              dragWireState = null;
+            }
+          };
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onUp);
+        });
         card.appendChild(inPort);
       }
       if (hasOut) {
@@ -2238,7 +2495,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           type: "button",
           class: "pc-port pc-port-out" + (state.graph.edges.some((e) => e.from === node.id) ? " is-linked" : ""),
           dataset: { port: "out", node: node.id },
-          title: "输出锚点：按住拖拽拉线，或点击后点目标输入锚点",
+          title: "输出锚点：拖线到空白处松手快速接入下游节点，或拖到目标圆点连线",
           "aria-label": `${titleText}输出锚点`,
           onClick: (e) => {
             e.stopPropagation();
@@ -2248,13 +2505,14 @@ export async function renderCanvas(host, ctx, params = {}) {
           },
         }, el("span"));
 
-        // Drag-to-wire with live Bezier preview (#155)
+        // Drag-to-wire with live Bezier preview + quick-connect menu on empty drop (#155, #267)
         outPort.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
           e.stopPropagation();
+          closeCtxMenu();
           const sx = e.clientX;
           const sy = e.clientY;
-          dragWireState = { fromId: node.id, startX: sx, startY: sy, curX: 0, curY: 0, active: false };
+          dragWireState = { nodeId: node.id, fromId: node.id, direction: "out", startX: sx, startY: sy, curX: 0, curY: 0, active: false };
           const onMove = (me) => {
             if (!dragWireState) return;
             if (!dragWireState.active && Math.hypot(me.clientX - sx, me.clientY - sy) > 5) {
@@ -2276,13 +2534,20 @@ export async function renderCanvas(host, ctx, params = {}) {
             if (dragWireState?.active) {
               suppressClick = true;
               const targetId = findSnappedInPort(ue.clientX, ue.clientY, node.id);
+              const dropWp = clientToWorld(ue.clientX, ue.clientY);
               dragWireState = null;
               if (targetId && !canConnect(node.id, targetId)) {
                 state.graph.edges.push({ id: uid("edge"), from: node.id, to: targetId });
                 recordEdit(true);
               } else {
-                drawEdges();
-                updatePortsHighlight();
+                const boardRect = scrollBoard.getBoundingClientRect();
+                const inBoard = ue.clientX >= boardRect.left && ue.clientX <= boardRect.right && ue.clientY >= boardRect.top && ue.clientY <= boardRect.bottom;
+                if (inBoard) {
+                  openWireConnectMenu(node, "out", ue.clientX, ue.clientY, dropWp.x, dropWp.y);
+                } else {
+                  drawEdges();
+                  updatePortsHighlight();
+                }
               }
             } else {
               dragWireState = null;
@@ -3614,7 +3879,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     toast("已新建空白画布，可直接用右侧 AI 助手快速搭建");
   }
 
-  function addNodeOfType(type, parameter = "", customPos = null) {
+  function addNodeOfType(type, parameter = "", customPos = null, opts = {}) {
     const existing = state.graph.nodes;
     const x = customPos ? customPos.x : (existing.length
       ? Math.round(existing.reduce((mx, n) => Math.max(mx, (n.x || 0) + (n.type === "parameters" ? 410 : 350)), 36))
@@ -3707,7 +3972,8 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
     }
     state.selectedId = id;
-    recordEdit(true);
+    if (!opts?.skipRecord) recordEdit(true);
+    return node;
   }
 
   function openAddNodeDialog() {

@@ -126,6 +126,46 @@ func TestXHSBatchPersonaAndTopicFileEndpoints(t *testing.T) {
 		t.Fatalf("delete custom persona failed: %d %s", rrDelCustom.Code, rrDelCustom.Body.String())
 	}
 
+	// Custom blank persona defaults saved name to niche and never keeps __custom__ as ID
+	rrCustom := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/personas", map[string]any{
+		"id":    "__custom__",
+		"name":  "",
+		"niche": "咖啡器材测评博主（家用半自动与手冲入门）",
+	})
+	if rrCustom.Code != 200 {
+		t.Fatalf("save custom blank persona failed: %d %s", rrCustom.Code, rrCustom.Body.String())
+	}
+	var savedCustom struct {
+		Persona PersonaProfile `json:"persona"`
+	}
+	_ = json.Unmarshal(rrCustom.Body.Bytes(), &savedCustom)
+	if !strings.HasPrefix(savedCustom.Persona.ID, "pers_") {
+		t.Fatalf("expected pers_ ID for __custom__, got %q", savedCustom.Persona.ID)
+	}
+	if savedCustom.Persona.Name != "咖啡器材测评博主（家用半自动与手冲入门）" {
+		t.Fatalf("expected name derived from niche, got %q", savedCustom.Persona.Name)
+	}
+
+	// Editing a builtin preset's niche without changing name still uses the new niche as title
+	rrEditedBuiltin := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/personas", map[string]any{
+		"id":    "preset_fashion",
+		"name":  "穿搭博主 · 显瘦通勤与胶囊衣橱",
+		"niche": "极简旅行收纳博主（轻装出行与打包清单）",
+	})
+	if rrEditedBuiltin.Code != 200 {
+		t.Fatalf("save edited builtin persona failed: %d %s", rrEditedBuiltin.Code, rrEditedBuiltin.Body.String())
+	}
+	var savedEdited struct {
+		Persona PersonaProfile `json:"persona"`
+	}
+	_ = json.Unmarshal(rrEditedBuiltin.Body.Bytes(), &savedEdited)
+	if !strings.HasPrefix(savedEdited.Persona.ID, "pers_") {
+		t.Fatalf("expected new pers_ ID when saving modified builtin, got %q", savedEdited.Persona.ID)
+	}
+	if savedEdited.Persona.Name != "极简旅行收纳博主（轻装出行与打包清单）" {
+		t.Fatalf("expected modified builtin name to switch to niche, got %q", savedEdited.Persona.Name)
+	}
+
 	// Export & re-import topic .txt file
 	exportDir := t.TempDir()
 	rrExp := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/topics/export-file", map[string]any{

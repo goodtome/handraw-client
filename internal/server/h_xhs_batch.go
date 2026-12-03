@@ -51,8 +51,17 @@ func (s *Server) canvasPersonaSave(w http.ResponseWriter, r *http.Request) (any,
 	if p.Name == "" && p.Niche == "" {
 		return nil, bad("请填写博主名称或身份定位")
 	}
+	rawID := strings.TrimSpace(p.ID)
+	if strings.HasPrefix(rawID, "preset_") && p.Niche != "" {
+		for _, bp := range builtinPersonaPresets() {
+			if bp.ID == rawID && p.Name == bp.Name && p.Niche != bp.Niche {
+				p.Name = firstNRunes(p.Niche, 30)
+				break
+			}
+		}
+	}
 	if p.Name == "" {
-		p.Name = firstNRunes(p.Niche, 24)
+		p.Name = firstNRunes(p.Niche, 30)
 	}
 	p.Builtin = false
 	p.DefaultImageCount = clampBatchImageCount(p.DefaultImageCount, 6)
@@ -60,8 +69,10 @@ func (s *Server) canvasPersonaSave(w http.ResponseWriter, r *http.Request) (any,
 	if strings.TrimSpace(p.DefaultRatio) == "" {
 		p.DefaultRatio = "3:4"
 	}
-	if strings.TrimSpace(p.ID) == "" || strings.HasPrefix(p.ID, "preset_") {
+	if rawID == "" || strings.HasPrefix(rawID, "preset_") || rawID == "__custom__" {
 		p.ID = "pers_" + newShortID()
+	} else {
+		p.ID = rawID
 	}
 	raw, err := json.Marshal(p)
 	if err != nil {

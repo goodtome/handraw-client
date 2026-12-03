@@ -321,6 +321,21 @@ export function createXhsBatchController({
     };
   }
 
+  const CUSTOM_PRESET_ID = "__custom__";
+
+  function isBuiltinPresetId(id) {
+    const raw = String(id || "").trim();
+    if (!raw) return false;
+    if (raw.startsWith("preset_")) return true;
+    return Boolean(personasCache.find((p) => p.id === raw && p.builtin));
+  }
+
+  function derivePersonaNameFromNiche(niche, maxLen = 30) {
+    const clean = String(niche || "").replace(/\s+/g, " ").trim();
+    if (!clean) return "";
+    return [...clean].slice(0, maxLen).join("").trim();
+  }
+
   function personaObjFromNode(pNode) {
     if (!pNode) {
       return {
@@ -334,9 +349,12 @@ export function createXhsBatchController({
         defaultImageCount: 6,
       };
     }
+    const presetId = String(pNode.presetId || "").trim();
+    const isCustom = !presetId || presetId === CUSTOM_PRESET_ID;
+    const nicheName = derivePersonaNameFromNiche(pNode.niche);
     return {
-      id: pNode.presetId || "",
-      name: pNode.name || pNode.title || "博主身份",
+      id: isCustom || isBuiltinPresetId(presetId) ? "" : presetId,
+      name: (isCustom ? (nicheName || pNode.name) : (pNode.name || nicheName)) || pNode.title || "博主身份",
       niche: pNode.niche || "",
       audience: pNode.audience || "",
       tone: pNode.tone || "干货种草",
@@ -381,13 +399,20 @@ export function createXhsBatchController({
       enabled: it.enabled !== false,
     })).filter((it) => it.topic);
 
+    const isGenericCanvasName = !state.name
+      || state.name === "未命名画布"
+      || state.name === "小红书批量内容工厂（身份 → 选题 → 轮询图文）";
+    const batchTitle = isGenericCanvasName
+      ? (derivePersonaNameFromNiche(pNode?.niche) || persona.name || "小红书批量任务")
+      : state.name;
+
     return {
       tNode,
       pNode,
       visualConfig,
       payload: {
         id: runnerNode.batchId || "",
-        title: state.name && state.name !== "未命名画布" ? state.name : (persona.name || "小红书批量任务"),
+        title: batchTitle,
         canvasId: state.docId || "",
         nodeId: runnerNode.id,
         persona,
@@ -413,21 +438,106 @@ export function createXhsBatchController({
   function renderPersonaNodeBody(node) {
     const wrap = el("div", { class: "col pc-xhs-node-body", style: { gap: "8px" } });
 
-    const presetSel = el("select", { class: "select select-sm", "aria-label": "选择博主预设或已存身份" },
-      el("option", { value: "" }, "— 套用博主预设 / 已保存身份 —")
-    );
+    const presetSel = el("select", { class: "select select-sm", "aria-label": "选择博主预设或已存身份" });
     const fillPresets = () => {
-      while (presetSel.options.length > 1) presetSel.remove(1);
-      personasCache.forEach((p) => {
-        const tag = p.builtin ? "内置" : "我的";
-        presetSel.appendChild(el("option", { value: p.id, selected: node.presetId === p.id }, `[${tag}] ${p.name}`));
-      });
+      clear(presetSel);
+      presetSel.appendChild(el("option", { value: CUSTOM_PRESET_ID }, "✨ 其他（自定义空白身份）"));
+
+      const customList = personasCache.filter((p) => !p.builtin);
+      const builtinList = personasCache.filter((p) => p.builtin);
+      if (customList.length) {
+        const grp = el("optgroup", { label: "我的常用身份" });
+        customList.forEach((p) => {
+          grp.appendChild(el("option", { value: p.id }, `[我的] ${p.name}`));
+        });
+        presetSel.appendChild(grp);
+      }
+      if (builtinList.length) {
+        const grp = el("optgroup", { label: "内置博主预设" });
+        builtinList.forEach((p) => {
+          grp.appendChild(el("option", { value: p.id }, `[内置] ${p.name}`));
+        });
+        presetSel.appendChild(grp);
+      }
+
+      const curId = String(node.presetId || "").trim();
+      if (curId && curId !== CUSTOM_PRESET_ID && !personasLoaded) {
+        const tag = curId.startsWith("preset_") ? "内置" : "我的";
+        presetSel.appendChild(el("option", { value: curId }, `[${tag}] ${node.name || curId}`));
+      }
+
+      const hasCur = Boolean(curId && curId !== CUSTOM_PRESET_ID && Array.from(presetSel.options).some((opt) => opt.value === curId));
+      presetSel.value = hasCur ? curId : CUSTOM_PRESET_ID;
     };
     fillPresets();
     if (!personasLoaded) {
       ensurePersonasLoaded().then(() => fillPresets());
     }
+
+    const nicheIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.niche || "",
+      placeholder: "例如：宠物博主（柯基科学喂养与新手避坑）",
+    });
+
+    const audienceIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.audience || "",
+      placeholder: "例如：18-35岁新手铲屎官、注重性价比",
+    });
+
+    const toneSel = el("select", { class: "select select-sm" },
+      ...["干货种草", "真实体验", "痛点反常识", "温暖治愈", "幽默吐槽", "极简清单"].map((t) =>
+        el("option", { value: t, selected: (node.tone || "干货种草") === t }, t)
+      )
+    );
+
+    const pillarsIn = el("textarea", {
+      class: "textarea",
+      rows: "2",
+      style: { minHeight: "48px", fontSize: "12px" },
+      placeholder: "内容方向：如 避坑指南 / 实测对比 / 季节清单…",
+    });
+    pillarsIn.value = node.pillars || "";
+
+    const taboosIn = el("input", {
+      class: "input",
+      type: "text",
+      value: node.taboos || "",
+      placeholder: "禁忌/避雷：如 不制造焦虑、不用广告腔",
+    });
+
+    const detachBuiltinOnEdit = () => {
+      if (isBuiltinPresetId(node.presetId)) {
+        node.presetId = CUSTOM_PRESET_ID;
+        presetSel.value = CUSTOM_PRESET_ID;
+        node.name = derivePersonaNameFromNiche(node.niche);
+      }
+    };
+
     presetSel.addEventListener("change", () => {
+      if (presetSel.value === CUSTOM_PRESET_ID) {
+        node.presetId = CUSTOM_PRESET_ID;
+        node.name = "";
+        node.niche = "";
+        node.audience = "";
+        node.tone = "干货种草";
+        node.pillars = "";
+        node.taboos = "";
+        node.defaultStyle = "";
+        node.defaultLayout = "";
+        nicheIn.value = "";
+        audienceIn.value = "";
+        toneSel.value = "干货种草";
+        pillarsIn.value = "";
+        taboosIn.value = "";
+        recordEdit(false);
+        nicheIn.focus();
+        toast("已切换为空白自定义身份，请填写博主身份定位");
+        return;
+      }
       const picked = personasCache.find((p) => p.id === presetSel.value);
       if (!picked) return;
       node.presetId = picked.id;
@@ -447,66 +557,129 @@ export function createXhsBatchController({
       type: "button",
       class: "btn btn-sm",
       title: "保存当前身份到我的常用身份库，下次新建画布可直接复用",
-      onClick: async () => {
-        try {
-          const res = await api("POST", "/api/canvas/personas", personaObjFromNode(node));
-          if (res?.persona) {
-            node.presetId = res.persona.id;
-            personasLoaded = false;
-            await ensurePersonasLoaded();
-            fillPresets();
-            recordEdit(false);
-            toast(`已保存常用身份「${res.persona.name}」`);
-          }
-        } catch (e) {
-          toast(e.message || "保存身份失败");
+      onClick: () => {
+        const nicheTrimmed = String(node.niche || "").trim();
+        if (!nicheTrimmed) {
+          toast("请先填写博主身份定位");
+          nicheIn.focus();
+          return;
         }
+        const existingCustom = personasCache.find((p) => !p.builtin && p.id === node.presetId);
+        const nicheTitle = derivePersonaNameFromNiche(nicheTrimmed);
+        const keepSavedName = Boolean(
+          existingCustom
+          && existingCustom.name
+          && nicheTrimmed === String(existingCustom.niche || "").trim()
+        );
+        const defaultSaveName = (keepSavedName ? existingCustom.name : nicheTitle) || "自定义博主身份";
+
+        const nameIn = el("input", {
+          class: "input",
+          type: "text",
+          value: defaultSaveName,
+          placeholder: "默认使用博主身份定位作为名称",
+        });
+
+        let saving = false;
+        const doSave = async (asNew = false) => {
+          if (saving) return;
+          const finalName = nameIn.value.trim() || nicheTitle || "自定义博主身份";
+          saving = true;
+          try {
+            const payload = {
+              ...personaObjFromNode(node),
+              id: !asNew && existingCustom ? existingCustom.id : "",
+              name: finalName,
+            };
+            const res = await api("POST", "/api/canvas/personas", payload);
+            if (res?.persona) {
+              node.presetId = res.persona.id;
+              node.name = res.persona.name;
+              personasLoaded = false;
+              await ensurePersonasLoaded();
+              fillPresets();
+              recordEdit(false);
+              closeModal();
+              toast(`已保存常用身份「${res.persona.name}」`);
+            }
+          } catch (e) {
+            toast(e.message || "保存身份失败");
+          } finally {
+            saving = false;
+          }
+        };
+
+        nameIn.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            doSave(false);
+          }
+        });
+
+        const modalBody = el("div", { class: "col", style: { gap: "10px" } },
+          el("label", { class: "pc-xhs-field" },
+            el("span", null, "方案名称"),
+            nameIn
+          ),
+          el("div", { class: "muted", style: { fontSize: "12px" } },
+            "默认以「博主身份定位」作为方案标题，可按需微调，按回车即可保存。"
+          )
+        );
+        const actions = [
+          el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+        ];
+        if (existingCustom) {
+          actions.push(
+            el("button", { type: "button", class: "btn", onClick: () => doSave(true) }, "另存为新身份"),
+            el("button", { type: "button", class: "btn btn-primary", onClick: () => doSave(false) }, "覆盖更新")
+          );
+        } else {
+          actions.push(
+            el("button", { type: "button", class: "btn btn-primary", onClick: () => doSave(false) }, "保存")
+          );
+        }
+        showModal("保存常用博主身份", modalBody, actions);
+        nameIn.focus();
+        nameIn.select();
       },
     }, "💾 存为常用");
 
-    const nicheIn = el("input", {
-      class: "input",
-      type: "text",
-      value: node.niche || "",
-      placeholder: "例如：宠物博主（柯基科学喂养与新手避坑）",
-    });
     nicheIn.addEventListener("input", () => {
       node.niche = nicheIn.value;
-      if (!node.name) node.name = nicheIn.value.slice(0, 20);
+      if (isBuiltinPresetId(node.presetId)) {
+        detachBuiltinOnEdit();
+      } else {
+        const existingCustom = personasCache.find((p) => !p.builtin && p.id === node.presetId);
+        if (!existingCustom || nicheIn.value.trim() !== String(existingCustom.niche || "").trim()) {
+          node.name = derivePersonaNameFromNiche(nicheIn.value);
+        }
+      }
       recordEdit(false);
     });
 
-    const audienceIn = el("input", {
-      class: "input",
-      type: "text",
-      value: node.audience || "",
-      placeholder: "例如：18-35岁新手铲屎官、注重性价比",
+    audienceIn.addEventListener("input", () => {
+      node.audience = audienceIn.value;
+      detachBuiltinOnEdit();
+      recordEdit(false);
     });
-    audienceIn.addEventListener("input", () => { node.audience = audienceIn.value; recordEdit(false); });
 
-    const toneSel = el("select", { class: "select select-sm" },
-      ...["干货种草", "真实体验", "痛点反常识", "温暖治愈", "幽默吐槽", "极简清单"].map((t) =>
-        el("option", { value: t, selected: (node.tone || "干货种草") === t }, t)
-      )
-    );
-    toneSel.addEventListener("change", () => { node.tone = toneSel.value; recordEdit(false); });
-
-    const pillarsIn = el("textarea", {
-      class: "textarea",
-      rows: "2",
-      style: { minHeight: "48px", fontSize: "12px" },
-      placeholder: "内容方向：如 避坑指南 / 实测对比 / 季节清单…",
+    toneSel.addEventListener("change", () => {
+      node.tone = toneSel.value;
+      detachBuiltinOnEdit();
+      recordEdit(false);
     });
-    pillarsIn.value = node.pillars || "";
-    pillarsIn.addEventListener("input", () => { node.pillars = pillarsIn.value; recordEdit(false); });
 
-    const taboosIn = el("input", {
-      class: "input",
-      type: "text",
-      value: node.taboos || "",
-      placeholder: "禁忌/避雷：如 不制造焦虑、不用广告腔",
+    pillarsIn.addEventListener("input", () => {
+      node.pillars = pillarsIn.value;
+      detachBuiltinOnEdit();
+      recordEdit(false);
     });
-    taboosIn.addEventListener("input", () => { node.taboos = taboosIn.value; recordEdit(false); });
+
+    taboosIn.addEventListener("input", () => {
+      node.taboos = taboosIn.value;
+      detachBuiltinOnEdit();
+      recordEdit(false);
+    });
 
     appendNodes(wrap,
       el("div", { class: "row", style: { gap: "6px" } }, presetSel, savePresetBtn),

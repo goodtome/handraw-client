@@ -4013,7 +4013,17 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function openSaveDialog() {
-    const nameInput = el("input", { class: "input", value: state.name || "", placeholder: "例如：封面画风对比测试" });
+    let defaultName = state.name || "";
+    const isGenericName = !state.nameManual && (
+      isPlaceholderCanvasTitle(defaultName)
+      || defaultName === "小红书批量内容工厂（身份 → 选题 → 轮询图文）"
+    );
+    if (isGenericName) {
+      const pNode = (state.graph.nodes || []).find((n) => n.type === "persona");
+      const nicheTitle = cleanCanvasTitleCandidate(pNode?.niche || "", 30);
+      if (nicheTitle) defaultName = nicheTitle;
+    }
+    const nameInput = el("input", { class: "input", value: defaultName, placeholder: "例如：封面画风对比测试" });
     showModal("保存画布", field("画布名称", nameInput), [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
       el("button", {
@@ -4029,6 +4039,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       }, "保存"),
     ]);
     nameInput.focus();
+    nameInput.select();
   }
 
   async function saveCanvas() {

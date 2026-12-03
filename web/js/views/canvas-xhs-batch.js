@@ -1798,6 +1798,23 @@ export function createXhsBatchController({
       return sIdx === 0 || sl?.role === "cover" || sl?.role === "summary" || (total >= 3 && sIdx === total - 1);
     };
 
+    const syncCanvasConfigToBatch = async () => {
+      if (!runnerNode) return;
+      const { payload } = buildBatchPayloadFromNode(runnerNode);
+      await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, {
+        items: payload.items,
+        persona: payload.persona,
+        gateMode: payload.gateMode,
+        styleStrategy: payload.styleStrategy,
+        stylePool: payload.stylePool,
+        onError: payload.onError,
+        visualConfig: payload.visualConfig,
+        copyConfig: payload.copyConfig,
+        topicFilePath: payload.topicFilePath,
+        applyToFailed: true,
+      });
+    };
+
     // ---------- L0: Sticky Control Header ----------
     const headerCard = el("div", { class: "card col pc-xhs-drawer-head pc-xhs-drawer-sticky", style: { padding: "11px 12px", gap: "7px" } });
     const headerActions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
@@ -2083,8 +2100,9 @@ export function createXhsBatchController({
           class: "btn btn-sm",
           onClick: async () => {
             try {
+              await syncCanvasConfigToBatch();
               await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "images" });
-              toast(`已开始补跑第 ${idx + 1} 篇失败图片`);
+              toast(`已同步最新配置并补跑第 ${idx + 1} 篇失败图片`);
               renderDrawer();
             } catch (e) { toast(e.message); }
           },
@@ -2094,6 +2112,7 @@ export function createXhsBatchController({
           class: "btn btn-sm",
           onClick: async () => {
             try {
+              await syncCanvasConfigToBatch();
               await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "copy" });
               toast(`正在重写第 ${idx + 1} 篇文案`);
               renderDrawer();
@@ -2105,8 +2124,9 @@ export function createXhsBatchController({
           class: "btn btn-sm",
           onClick: async () => {
             try {
+              await syncCanvasConfigToBatch();
               await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "all" });
-              toast(`已重置并重新生成第 ${idx + 1} 篇`);
+              toast(`已同步最新配置并重置第 ${idx + 1} 篇`);
               renderDrawer();
             } catch (e) { toast(e.message); }
           },
@@ -2239,8 +2259,9 @@ export function createXhsBatchController({
                   onClick: async (e) => {
                     e.stopPropagation();
                     try {
+                      await syncCanvasConfigToBatch();
                       await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.id)}/retry`, { stage: "images" });
-                      toast(`已开始补跑第 ${idx + 1} 篇失败图片`);
+                      toast(`已同步最新配置并补跑第 ${idx + 1} 篇失败图片`);
                       renderDrawer();
                     } catch (err) { toast(err.message); }
                   },

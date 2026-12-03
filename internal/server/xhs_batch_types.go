@@ -327,6 +327,32 @@ func slideShouldUseIPRef(b *XHSBatchDoc, sl BatchSlidePlan, idx, total int, hasI
 	return idx == 0 || sl.Role == "cover" || sl.Role == "summary" || (total >= 3 && idx == total-1)
 }
 
+func batchRefsSignature(b *XHSBatchDoc) string {
+	if b == nil {
+		return ""
+	}
+	ipSpecs, globalSpecs := splitBatchRefs(b)
+	var parts []string
+	for _, sp := range ipSpecs {
+		parts = append(parts, "ip:"+strings.ToLower(strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)))+"|"+strings.TrimSpace(sp.Role)+"|"+strings.TrimSpace(sp.Note))
+	}
+	for _, sp := range globalSpecs {
+		parts = append(parts, "gl:"+strings.ToLower(strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)))+"|"+strings.TrimSpace(sp.Role)+"|"+strings.TrimSpace(sp.Note))
+	}
+	parts = append(parts, "desc:"+strings.TrimSpace(b.Persona.IPDescription))
+	parts = append(parts, "mode:"+NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode)))
+	return strings.Join(parts, ";")
+}
+
+func stripRefDirectiveBlock(raw string) string {
+	const marker = "【参考图使用说明（必须严格遵循所附参考图，优先级高于默认泛化想象）】"
+	idx := strings.Index(raw, marker)
+	if idx < 0 {
+		return strings.TrimSpace(raw)
+	}
+	return strings.TrimSpace(raw[:idx])
+}
+
 func clampBatchImageCount(n, fallback int) int {
 	if n <= 0 {
 		n = fallback

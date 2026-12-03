@@ -475,6 +475,10 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 	prevLayout := strings.TrimSpace(b.VisualConfig.Layout)
 	prevRatio := strings.TrimSpace(b.VisualConfig.Ratio)
 	prevResolution := strings.TrimSpace(b.VisualConfig.Resolution)
+	prevRefsSig := batchRefsSignature(b)
+	prevIPMode := NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+	prevIPSpecs, _ := splitBatchRefs(b)
+	prevHasIPRefs := len(prevIPSpecs) > 0
 
 	if req.Persona != nil {
 		b.Persona = *req.Persona
@@ -500,16 +504,33 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 	if req.TopicFilePath != nil {
 		b.TopicFilePath = strings.TrimSpace(*req.TopicFilePath)
 	}
+	hasExplicitSlidePatch := false
 	if req.Items != nil {
+		for _, inc := range req.Items {
+			if len(inc.PlanSlides) > 0 {
+				hasExplicitSlidePatch = true
+				break
+			}
+		}
 		defCount := clampBatchImageCount(b.Persona.DefaultImageCount, 6)
 		b.Items = MergeBatchTopicItems(b.Items, req.Items, defCount)
 	}
+	normalizeBatchDoc(b)
+
+	nextRefsSig := batchRefsSignature(b)
+	nextIPMode := NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+	nextIPSpecs, _ := splitBatchRefs(b)
+	nextHasIPRefs := len(nextIPSpecs) > 0
+	refsChanged := prevRefsSig != nextRefsSig
+	ipModeOrPresenceChanged := prevIPMode != nextIPMode || prevHasIPRefs != nextHasIPRefs
+
 	styleChanged := prevStrategy != b.StyleStrategy ||
 		prevPool != strings.Join(cleanStylePool(b.StylePool), ",") ||
 		!strings.EqualFold(prevStyle1, strings.TrimSpace(b.VisualConfig.Style1)) ||
 		!strings.EqualFold(prevStyle2, strings.TrimSpace(b.VisualConfig.Style2)) ||
 		prevModelRef != strings.TrimSpace(b.VisualConfig.ModelRef)
 	visualChanged := styleChanged ||
+		refsChanged ||
 		!strings.EqualFold(prevLayout, strings.TrimSpace(b.VisualConfig.Layout)) ||
 		prevRatio != strings.TrimSpace(b.VisualConfig.Ratio) ||
 		prevResolution != strings.TrimSpace(b.VisualConfig.Resolution)
@@ -518,9 +539,19 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 		for i := range b.Items {
 			st := b.Items[i].Status
 			if st == "failed" || st == "partial" || st == "pending" || st == "plan_ready" {
-				if req.ApplyToFailed || styleChanged {
+				if (req.ApplyToFailed || styleChanged) && st != "partial" {
 					b.Items[i].ResolvedStyle = ""
 					b.Items[i].StyleReason = ""
+				} else if styleChanged {
+					b.Items[i].ResolvedStyle = ""
+					b.Items[i].StyleReason = ""
+				}
+				if ipModeOrPresenceChanged && !hasExplicitSlidePatch && len(b.Items[i].PlanSlides) > 0 {
+					for sIdx := range b.Items[i].PlanSlides {
+						b.Items[i].PlanSlides[sIdx].UseRef = nil
+						b.Items[i].PlanSlides[sIdx].RefReason = ""
+					}
+					b.Items[i].PlanSlides = applyIPRefModeToSlides(b.Items[i].PlanSlides, nextIPMode, nextHasIPRefs)
 				}
 				if st == "failed" {
 					b.Items[i].RunID = ""
@@ -530,7 +561,7 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 					} else {
 						b.Items[i].Status = "pending"
 					}
-				} else if st == "partial" && req.ApplyToFailed {
+				} else if st == "partial" && (req.ApplyToFailed || visualChanged) {
 					b.Items[i].Error = ""
 				}
 			}

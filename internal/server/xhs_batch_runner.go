@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/settings"
@@ -1254,6 +1255,92 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	return slides, resolvedStyle, resolvedReason, nil
 }
 
+// refreshFailedImageForRetry updates a failed/canceled image's persisted jobs.Spec
+// with the batch's latest IP reference images, per-slide useRef setting, and visual
+// config before Jobs.Retry re-enqueues it (#275).
+func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopicItem, im store.Image) {
+	if r.s == nil || r.s.DB == nil {
+		return
+	}
+	var spec jobs.Spec
+	if len(im.Meta) > 0 {
+		_ = json.Unmarshal(im.Meta, &spec)
+	}
+	ipSpecs, globalSpecs := splitBatchRefs(b)
+	hasIPRefs := len(ipSpecs) > 0
+
+	var sl BatchSlidePlan
+	if im.Idx >= 0 && im.Idx < len(it.PlanSlides) {
+		sl = it.PlanSlides[im.Idx]
+	}
+	var slideSpecs []generateItemRef
+	if slideShouldUseIPRef(b, sl, im.Idx, len(it.PlanSlides), hasIPRefs) {
+		slideSpecs = append(slideSpecs, ipSpecs...)
+	}
+	if len(globalSpecs) > 0 {
+		slideSpecs = append(slideSpecs, globalSpecs...)
+	}
+	resolvedRefs, refDir, _ := resolveItemRefsAndDirective(nil, nil, generateItem{RefSpecs: slideSpecs}, "")
+	spec.Refs = resolvedRefs
+
+	basePrompt := stripRefDirectiveBlock(firstStr(spec.Prompt, im.Prompt))
+	if refDir != "" {
+		spec.Prompt = strings.TrimSpace(basePrompt + "\n\n" + refDir)
+	} else {
+		spec.Prompt = basePrompt
+	}
+
+	if mRef := strings.TrimSpace(b.VisualConfig.ModelRef); mRef != "" {
+		spec.ModelRef = mRef
+	}
+	if ratio := firstStr(b.VisualConfig.Ratio, b.Persona.DefaultRatio); ratio != "" {
+		spec.Ratio = ratio
+	}
+	if res := strings.TrimSpace(b.VisualConfig.Resolution); res != "" {
+		spec.Resolution = res
+	}
+	if q := strings.TrimSpace(b.VisualConfig.Quality); q != "" {
+		spec.Quality = q
+	}
+	if spec.SiteBody != nil {
+		if rawTheme, ok := spec.SiteBody["theme"].(string); ok && strings.TrimSpace(rawTheme) != "" {
+			cleanTheme := stripRefDirectiveBlock(rawTheme)
+			if refDir != "" {
+				spec.SiteBody["theme"] = strings.TrimSpace(cleanTheme + "\n\n" + refDir)
+			} else {
+				spec.SiteBody["theme"] = cleanTheme
+			}
+		}
+		if rawP, ok := spec.SiteBody["prompt"].(string); ok && strings.TrimSpace(rawP) != "" {
+			cleanP := stripRefDirectiveBlock(rawP)
+			if refDir != "" {
+				spec.SiteBody["prompt"] = strings.TrimSpace(cleanP + "\n\n" + refDir)
+			} else {
+				spec.SiteBody["prompt"] = cleanP
+			}
+		}
+		if spec.Ratio != "" {
+			spec.SiteBody["ratio"] = spec.Ratio
+		}
+		if spec.Resolution != "" {
+			spec.SiteBody["resolution"] = spec.Resolution
+		}
+		if len(spec.Refs) == 0 {
+			delete(spec.SiteBody, "referenceImages")
+			delete(spec.SiteBody, "refImage")
+		}
+	}
+
+	updatedMeta, err := json.Marshal(spec)
+	if err != nil {
+		return
+	}
+	_ = r.s.DB.UpdateImage(im.ID, map[string]any{
+		"prompt": spec.Prompt,
+		"meta":   json.RawMessage(updatedMeta),
+	})
+}
+
 func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx int) (runID string, doneCnt, failedCnt int, lastErr string, cbTrip bool) {
 	it := b.Items[idx]
 	runID = it.RunID
@@ -1261,25 +1348,40 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 	if runID != "" {
 		imgs, err := r.s.DB.Images(runID)
 		if err == nil && len(imgs) > 0 {
-			hasActive := false
+			existingDone := 0
+			existingActive := 0
 			for _, im := range imgs {
 				switch im.Status {
+				case "done":
+					existingDone++
 				case "queued", "running":
-					hasActive = true
-				case "failed", "canceled":
-					if r.s.Jobs != nil {
-						if rErr := r.s.Jobs.Retry(im.ID); rErr == nil {
-							hasActive = true
+					existingActive++
+				}
+			}
+			// If zero images completed in the old run, discard it and create a fresh
+			// run with the latest config, prompts, styles, and IP reference images (#275).
+			if existingDone == 0 && existingActive == 0 {
+				runID = ""
+			} else {
+				hasActive := existingActive > 0
+				for _, im := range imgs {
+					if im.Status == "failed" || im.Status == "canceled" {
+						r.refreshFailedImageForRetry(b, it, im)
+						if r.s.Jobs != nil {
+							if rErr := r.s.Jobs.Retry(im.ID); rErr == nil {
+								hasActive = true
+							}
 						}
 					}
 				}
+				if !hasActive {
+					return r.inspectRunImages(runID)
+				}
+				return r.waitForRunImages(ctx, runID)
 			}
-			if !hasActive {
-				return r.inspectRunImages(runID)
-			}
-			return r.waitForRunImages(ctx, runID)
+		} else {
+			runID = ""
 		}
-		runID = ""
 	}
 
 	// Build generateRequest from the topic's pinned planSlides and resolvedStyle.

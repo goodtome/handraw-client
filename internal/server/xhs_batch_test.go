@@ -16,6 +16,7 @@ import (
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/store"
 )
 
 func TestParseFormatAndMergeTopicsText(t *testing.T) {
@@ -829,5 +830,164 @@ func TestXHSBatchIPRefsPerSlidePlanningAndDelivery(t *testing.T) {
 			strings.Contains(imgs[0].Prompt, "参考图使用说明"),
 			strings.Contains(imgs[1].Prompt, "参考图使用说明"),
 			strings.Contains(imgs[2].Prompt, "参考图使用说明"))
+	}
+}
+
+func TestXHSBatchResumeRefreshesUpdatedIPRefOnPartialRun(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	_, _, imgHits := setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 30 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 2)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	refBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	tmp := t.TempDir()
+	oldRefPath := filepath.Join(tmp, "old_bad_ip.png")
+	newRefPath := filepath.Join(tmp, "new_good_ip.png")
+	if err := os.WriteFile(oldRefPath, refBytes, 0o644); err != nil {
+		t.Fatalf("write old ref: %v", err)
+	}
+	if err := os.WriteFile(newRefPath, refBytes, 0o644); err != nil {
+		t.Fatalf("write new ref: %v", err)
+	}
+
+	// Seed a partial run: slide 0 failed (old ref), slide 1 done (no ref), slide 2 failed (old ref).
+	runID := "run_partial_ip_retry"
+	donePath := filepath.Join(tmp, "02_done.png")
+	_ = os.WriteFile(donePath, refBytes, 0o644)
+	oldSpec0, _ := json.Marshal(map[string]any{
+		"modelRef": "mockxhs:img-1",
+		"prompt":   "封面画面\n\n【参考图使用说明（必须严格遵循所附参考图，优先级高于默认泛化想象）】\n- 参考图 1（角色长相）：旧形象说明",
+		"ratio":    "3:4",
+		"refs":     []string{oldRefPath},
+	})
+	doneSpec1, _ := json.Marshal(map[string]any{
+		"modelRef": "mockxhs:img-1",
+		"prompt":   "纯表格画面",
+		"ratio":    "3:4",
+	})
+	oldSpec2, _ := json.Marshal(map[string]any{
+		"modelRef": "mockxhs:img-1",
+		"prompt":   "结尾画面\n\n【参考图使用说明（必须严格遵循所附参考图，优先级高于默认泛化想象）】\n- 参考图 1（角色长相）：旧形象说明",
+		"ratio":    "3:4",
+		"refs":     []string{oldRefPath},
+	})
+	if err := srv.DB.InsertRun(&store.Run{
+		ID:     runID,
+		Mode:   "canvas",
+		Title:  "断点更换IP测试",
+		Status: "partial",
+		Dir:    tmp,
+	}, []store.Image{
+		{ID: "img_p_0", RunID: runID, Idx: 0, Status: "failed", Theme: "封面", Prompt: "封面画面", Error: "上游报错", Meta: oldSpec0},
+		{ID: "img_p_1", RunID: runID, Idx: 1, Status: "done", Path: donePath, Thumb: donePath, Theme: "纯表格", Prompt: "纯表格画面", Meta: doneSpec1},
+		{ID: "img_p_2", RunID: runID, Idx: 2, Status: "failed", Theme: "结尾", Prompt: "结尾画面", Error: "上游报错", Meta: oldSpec2},
+	}); err != nil {
+		t.Fatalf("InsertRun failed: %v", err)
+	}
+
+	sim := XHSBatchDoc{
+		ID:            "xhsb_partial_ip_swap",
+		Title:         "断点更换IP测试",
+		Status:        "paused_error",
+		PauseReason:   "上游报错",
+		GateMode:      GateAuto,
+		StyleStrategy: StyleStrategySingle,
+		OnError:       OnErrorPause,
+		Persona: PersonaProfile{
+			Name:          "吃播IP博主",
+			Niche:         "吃播博主",
+			IPDescription: "旧形象说明",
+			IPRefMode:     IPRefModeAuto,
+			RefSpecs:      []generateItemRef{{Path: oldRefPath, Label: "old_bad_ip.png", Role: "角色长相"}},
+		},
+		VisualConfig: BatchVisualConfig{
+			ModelRef:   "mockxhs:img-1",
+			Style1:     "FA-002",
+			Resolution: "1k",
+			Ratio:      "3:4",
+			IPRefMode:  IPRefModeAuto,
+			Refs:       []string{oldRefPath},
+			RefSpecs:   []generateItemRef{{Path: oldRefPath, Label: "old_bad_ip.png", Role: "角色长相"}},
+		},
+		CopyConfig: BatchCopyConfig{Platform: "xiaohongshu", ModelRef: "mockxhs:txt-1"},
+		Items: []BatchTopicItem{
+			{
+				ID:            "tp_swap_1",
+				Index:         0,
+				Topic:         "深夜关东煮测评",
+				ImageCount:    3,
+				Enabled:       true,
+				Status:        "partial",
+				ResolvedStyle: "FA-002",
+				RunID:         runID,
+				PlanSlides: []BatchSlidePlan{
+					{Index: 0, Role: "cover", Title: "封面", Theme: "封面", UseRef: boolPtr(true)},
+					{Index: 1, Role: "body", Title: "对比表", Theme: "纯表格", UseRef: boolPtr(false)},
+					{Index: 2, Role: "summary", Title: "结尾", Theme: "结尾", UseRef: boolPtr(true)},
+				},
+			},
+		},
+	}
+	srv.xhsBatch().mu.Lock()
+	if err := srv.xhsBatch().saveDocLocked(&sim); err != nil {
+		srv.xhsBatch().mu.Unlock()
+		t.Fatalf("saveDocLocked: %v", err)
+	}
+	srv.xhsBatch().mu.Unlock()
+
+	h := srv.Handler()
+	// User swaps IP reference image to new_good_ip.png and clicks resume
+	rrPatch := doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/batch/"+sim.ID+"/items", map[string]any{
+		"persona": map[string]any{
+			"name":          "吃播IP博主",
+			"niche":         "吃播博主",
+			"ipDescription": "全新红围巾元气短发女孩",
+			"ipRefMode":     "auto",
+			"refSpecs":      []map[string]any{{"path": newRefPath, "label": "new_good_ip.png", "role": "角色长相"}},
+		},
+		"visualConfig": map[string]any{
+			"modelRef":   "mockxhs:img-1",
+			"style1":     "FA-002",
+			"resolution": "1k",
+			"ratio":      "3:4",
+			"ipRefMode":  "auto",
+			"refs":       []string{newRefPath},
+			"refSpecs":   []map[string]any{{"path": newRefPath, "label": "new_good_ip.png", "role": "角色长相"}},
+		},
+		"applyToFailed": true,
+	})
+	if rrPatch.Code != 200 {
+		t.Fatalf("patch updated IP ref failed: %d %s", rrPatch.Code, rrPatch.Body.String())
+	}
+
+	rrResume := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+sim.ID+"/resume", nil)
+	if rrResume.Code != 200 {
+		t.Fatalf("resume failed: %d %s", rrResume.Code, rrResume.Body.String())
+	}
+	done := waitForBatchStatus(t, srv, sim.ID, "completed")
+	if done.Items[0].RunID != runID {
+		t.Fatalf("expected partial runID %s preserved, got %s", runID, done.Items[0].RunID)
+	}
+	if imgHits.Load() != 2 {
+		t.Fatalf("expected only the 2 failed slides retried (done slide preserved), got imgHits=%d", imgHits.Load())
+	}
+	imgs, err := srv.DB.Images(runID)
+	if err != nil || len(imgs) != 3 {
+		t.Fatalf("expected 3 images in run, got err=%v len=%d", err, len(imgs))
+	}
+	for _, sIdx := range []int{0, 2} {
+		var meta struct {
+			Refs []string `json:"refs"`
+		}
+		_ = json.Unmarshal(imgs[sIdx].Meta, &meta)
+		if len(meta.Refs) != 1 || !strings.EqualFold(filepath.Clean(meta.Refs[0]), filepath.Clean(newRefPath)) {
+			t.Fatalf("slide %d expected updated IP ref %q, got %v", sIdx, newRefPath, meta.Refs)
+		}
+		if strings.Contains(imgs[sIdx].Prompt, "旧形象说明") || !strings.Contains(imgs[sIdx].Prompt, "全新红围巾元气短发女孩") {
+			t.Fatalf("slide %d expected refreshed IP description in prompt, got %q", sIdx, imgs[sIdx].Prompt)
+		}
 	}
 }

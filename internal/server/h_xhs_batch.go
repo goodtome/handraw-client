@@ -64,6 +64,9 @@ func (s *Server) canvasPersonaSave(w http.ResponseWriter, r *http.Request) (any,
 		p.Name = firstNRunes(p.Niche, 30)
 	}
 	p.Builtin = false
+	p.IPDescription = strings.TrimSpace(p.IPDescription)
+	p.IPRefMode = NormalizeIPRefMode(p.IPRefMode)
+	p.RefSpecs = cleanPersonaRefSpecs(p.RefSpecs, p.IPDescription)
 	p.DefaultImageCount = clampBatchImageCount(p.DefaultImageCount, 6)
 	p.StylePool = cleanStylePool(p.StylePool)
 	if strings.TrimSpace(p.DefaultRatio) == "" {

@@ -22,31 +22,41 @@ const (
 
 	OnErrorPause = "pause"
 	OnErrorSkip  = "skip"
+
+	IPRefModeAuto         = "auto"
+	IPRefModeCoverSummary = "cover_summary"
+	IPRefModeAll          = "all"
+	IPRefModeNone         = "none"
 )
 
 type PersonaProfile struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	Niche             string   `json:"niche"`
-	Audience          string   `json:"audience"`
-	Tone              string   `json:"tone"`
-	Pillars           string   `json:"pillars"`
-	Taboos            string   `json:"taboos"`
-	DefaultStyle      string   `json:"defaultStyle,omitempty"`
-	DefaultLayout     string   `json:"defaultLayout,omitempty"`
-	DefaultRatio      string   `json:"defaultRatio,omitempty"`
-	DefaultImageCount int      `json:"defaultImageCount,omitempty"`
-	StylePool         []string `json:"stylePool,omitempty"`
-	Builtin           bool     `json:"builtin,omitempty"`
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Niche             string            `json:"niche"`
+	Audience          string            `json:"audience"`
+	Tone              string            `json:"tone"`
+	Pillars           string            `json:"pillars"`
+	Taboos            string            `json:"taboos"`
+	IPDescription     string            `json:"ipDescription,omitempty"`
+	RefSpecs          []generateItemRef `json:"refSpecs,omitempty"`
+	IPRefMode         string            `json:"ipRefMode,omitempty"` // auto | cover_summary | all | none
+	DefaultStyle      string            `json:"defaultStyle,omitempty"`
+	DefaultLayout     string            `json:"defaultLayout,omitempty"`
+	DefaultRatio      string            `json:"defaultRatio,omitempty"`
+	DefaultImageCount int               `json:"defaultImageCount,omitempty"`
+	StylePool         []string          `json:"stylePool,omitempty"`
+	Builtin           bool              `json:"builtin,omitempty"`
 }
 
 type BatchSlidePlan struct {
-	Index int    `json:"index"`
-	Role  string `json:"role,omitempty"` // cover | body | summary
-	Title string `json:"title,omitempty"`
-	Theme string `json:"theme"`
-	Text  string `json:"text,omitempty"`
-	Layout string `json:"layout,omitempty"`
+	Index     int    `json:"index"`
+	Role      string `json:"role,omitempty"` // cover | body | summary
+	Title     string `json:"title,omitempty"`
+	Theme     string `json:"theme"`
+	Text      string `json:"text,omitempty"`
+	Layout    string `json:"layout,omitempty"`
+	UseRef    *bool  `json:"useRef,omitempty"`
+	RefReason string `json:"refReason,omitempty"`
 }
 
 type BatchCopyResult struct {
@@ -90,6 +100,7 @@ type BatchVisualConfig struct {
 	Mood       string            `json:"mood,omitempty"`
 	Mode       string            `json:"mode,omitempty"`
 	Whitespace string            `json:"whitespace,omitempty"`
+	IPRefMode  string            `json:"ipRefMode,omitempty"` // auto | cover_summary | all | none
 	Refs       []string          `json:"refs,omitempty"`
 	RefSpecs   []generateItemRef `json:"refSpecs,omitempty"`
 }
@@ -162,6 +173,160 @@ func NormalizeOnError(raw string) string {
 	return OnErrorPause
 }
 
+func NormalizeIPRefMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case IPRefModeCoverSummary, "cover", "cover_only":
+		return IPRefModeCoverSummary
+	case IPRefModeAll, "always":
+		return IPRefModeAll
+	case IPRefModeNone, "off", "disabled":
+		return IPRefModeNone
+	default:
+		return IPRefModeAuto
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func cleanPersonaRefSpecs(specs []generateItemRef, fallbackNote string) []generateItemRef {
+	if len(specs) == 0 {
+		return nil
+	}
+	noteFallback := strings.TrimSpace(fallbackNote)
+	seen := map[string]bool{}
+	var out []generateItemRef
+	for _, sp := range specs {
+		p := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath))
+		if p == "" {
+			continue
+		}
+		key := strings.ToLower(p)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		sp.Path = p
+		sp.LocalPath = ""
+		sp.Role = firstStr(strings.TrimSpace(sp.Role), "角色长相")
+		sp.Note = firstStr(strings.TrimSpace(sp.Note), noteFallback)
+		sp.Label = strings.TrimSpace(sp.Label)
+		out = append(out, sp)
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
+}
+
+func isGlobalStyleOnlyRef(sp generateItemRef) bool {
+	role := strings.TrimSpace(sp.Role)
+	return role == "画风" || role == "配色"
+}
+
+// splitBatchRefs separates IP/character-gated refs from optional global style/color refs.
+func splitBatchRefs(b *XHSBatchDoc) (ipSpecs []generateItemRef, globalSpecs []generateItemRef) {
+	if b == nil {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	add := func(sp generateItemRef, forceIP bool) {
+		p := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath))
+		if p == "" {
+			return
+		}
+		key := strings.ToLower(p)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		sp.Path = p
+		sp.LocalPath = ""
+		if forceIP {
+			sp.Role = firstStr(strings.TrimSpace(sp.Role), "角色长相")
+			sp.Note = firstStr(strings.TrimSpace(sp.Note), strings.TrimSpace(b.Persona.IPDescription))
+			ipSpecs = append(ipSpecs, sp)
+			return
+		}
+		if isGlobalStyleOnlyRef(sp) {
+			globalSpecs = append(globalSpecs, sp)
+		} else {
+			sp.Role = firstStr(strings.TrimSpace(sp.Role), "角色长相")
+			sp.Note = firstStr(strings.TrimSpace(sp.Note), strings.TrimSpace(b.Persona.IPDescription))
+			ipSpecs = append(ipSpecs, sp)
+		}
+	}
+	for _, sp := range b.Persona.RefSpecs {
+		add(sp, true)
+	}
+	for _, sp := range b.VisualConfig.RefSpecs {
+		add(sp, false)
+	}
+	for _, r := range b.VisualConfig.Refs {
+		add(generateItemRef{Path: r, Role: "角色长相"}, false)
+	}
+	return ipSpecs, globalSpecs
+}
+
+func applyIPRefModeToSlides(slides []BatchSlidePlan, mode string, hasIPRefs bool) []BatchSlidePlan {
+	mode = NormalizeIPRefMode(mode)
+	total := len(slides)
+	for i := range slides {
+		if !hasIPRefs || mode == IPRefModeNone {
+			slides[i].UseRef = boolPtr(false)
+			if hasIPRefs && mode == IPRefModeNone && strings.TrimSpace(slides[i].RefReason) == "" {
+				slides[i].RefReason = "本批关闭 IP 参考图"
+			}
+			continue
+		}
+		isCoverOrSummary := i == 0 || slides[i].Role == "cover" || slides[i].Role == "summary" || (total >= 3 && i == total-1)
+		switch mode {
+		case IPRefModeAll:
+			slides[i].UseRef = boolPtr(true)
+			if strings.TrimSpace(slides[i].RefReason) == "" {
+				slides[i].RefReason = "整批每页带 IP 形象"
+			}
+		case IPRefModeCoverSummary:
+			slides[i].UseRef = boolPtr(isCoverOrSummary)
+			if strings.TrimSpace(slides[i].RefReason) == "" {
+				if isCoverOrSummary {
+					slides[i].RefReason = "封面/结尾 IP 出镜"
+				} else {
+					slides[i].RefReason = "干货页纯画面呈现"
+				}
+			}
+		default: // auto
+			if slides[i].UseRef == nil {
+				slides[i].UseRef = boolPtr(isCoverOrSummary)
+			}
+			if strings.TrimSpace(slides[i].RefReason) == "" {
+				if *slides[i].UseRef {
+					slides[i].RefReason = "适合 IP 形象出镜"
+				} else {
+					slides[i].RefReason = "纯内容画面更清爽"
+				}
+			}
+		}
+	}
+	return slides
+}
+
+func slideShouldUseIPRef(b *XHSBatchDoc, sl BatchSlidePlan, idx, total int, hasIPRefs bool) bool {
+	if !hasIPRefs {
+		return false
+	}
+	mode := NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+	if mode == IPRefModeNone {
+		return false
+	}
+	if sl.UseRef != nil {
+		return *sl.UseRef
+	}
+	if mode == IPRefModeAll {
+		return true
+	}
+	return idx == 0 || sl.Role == "cover" || sl.Role == "summary" || (total >= 3 && idx == total-1)
+}
+
 func clampBatchImageCount(n, fallback int) int {
 	if n <= 0 {
 		n = fallback
@@ -201,6 +366,10 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 	b.StyleStrategy = NormalizeStyleStrategy(b.StyleStrategy)
 	b.OnError = NormalizeOnError(b.OnError)
 	b.StylePool = cleanStylePool(b.StylePool)
+	b.Persona.IPDescription = strings.TrimSpace(b.Persona.IPDescription)
+	b.Persona.IPRefMode = NormalizeIPRefMode(b.Persona.IPRefMode)
+	b.Persona.RefSpecs = cleanPersonaRefSpecs(b.Persona.RefSpecs, b.Persona.IPDescription)
+	b.VisualConfig.IPRefMode = NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 	if strings.TrimSpace(b.Status) == "" {
 		b.Status = "idle"
 	}

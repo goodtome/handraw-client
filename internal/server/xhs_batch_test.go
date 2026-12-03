@@ -307,7 +307,7 @@ func setupMockOpenAIForBatch(t *testing.T) (*httptest.Server, *atomic.Int32, *at
 					{"message": map[string]any{"content": reply}},
 				},
 			})
-		case strings.HasSuffix(r.URL.Path, "/images/generations"):
+		case strings.HasSuffix(r.URL.Path, "/images/generations"), strings.HasSuffix(r.URL.Path, "/images/edits"):
 			imgHits.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -696,5 +696,138 @@ func TestXHSBatchRecoverableExcludesRunning(t *testing.T) {
 	}
 	if len(parsed.Items) != 1 || parsed.Items[0].Batch.ID != "bat_pause_1" {
 		t.Fatalf("expected only paused_error batch in recoverable=1, got %+v", parsed.Items)
+	}
+}
+
+func TestXHSBatchIPRefsPerSlidePlanningAndDelivery(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	_, _, _ = setupMockOpenAIForBatch(t)
+	srv.xhsBatch().pollInterval = 30 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.Jobs.Start(ctx, 2)
+	srv.xhsBatch().SetParentContext(ctx)
+
+	// Create a tiny valid PNG reference image on disk
+	refBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	refPath := filepath.Join(t.TempDir(), "ip_avatar.png")
+	if err := os.WriteFile(refPath, refBytes, 0o644); err != nil {
+		t.Fatalf("write ref png: %v", err)
+	}
+
+	h := srv.Handler()
+	// 1. Persona save/list persists ipDescription, ipRefMode, and refSpecs
+	rrSave := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/personas", map[string]any{
+		"name":          "吃播IP博主",
+		"niche":         "吃播博主",
+		"ipDescription": "圆框眼镜短发女孩，穿鹅黄色卫衣",
+		"ipRefMode":     "auto",
+		"refSpecs": []map[string]any{
+			{"path": refPath, "label": "ip_avatar.png", "role": "角色长相"},
+		},
+	})
+	if rrSave.Code != 200 {
+		t.Fatalf("save persona with IP refs failed: %d %s", rrSave.Code, rrSave.Body.String())
+	}
+	var saved struct {
+		Persona PersonaProfile `json:"persona"`
+	}
+	_ = json.Unmarshal(rrSave.Body.Bytes(), &saved)
+	if saved.Persona.IPDescription != "圆框眼镜短发女孩，穿鹅黄色卫衣" || len(saved.Persona.RefSpecs) != 1 || saved.Persona.RefSpecs[0].Path != refPath {
+		t.Fatalf("expected IP refs persisted on persona, got %+v", saved.Persona)
+	}
+
+	// 2. Verify applyIPRefModeToSlides across auto / cover_summary / all / none
+	rawSlides := []BatchSlidePlan{
+		{Index: 0, Role: "cover", Title: "封面", Theme: "封面", UseRef: boolPtr(true), RefReason: "封面IP出镜"},
+		{Index: 1, Role: "body", Title: "对比表", Theme: "纯表格", UseRef: boolPtr(false), RefReason: "纯对比不带人"},
+		{Index: 2, Role: "summary", Title: "总结", Theme: "总结", UseRef: boolPtr(true), RefReason: "结尾互动"},
+	}
+	autoRes := applyIPRefModeToSlides(append([]BatchSlidePlan(nil), rawSlides...), IPRefModeAuto, true)
+	if !*autoRes[0].UseRef || *autoRes[1].UseRef || !*autoRes[2].UseRef {
+		t.Fatalf("expected auto mode to preserve LLM useRef decisions [T,F,T], got %+v", autoRes)
+	}
+	allRes := applyIPRefModeToSlides(append([]BatchSlidePlan(nil), rawSlides...), IPRefModeAll, true)
+	if !*allRes[0].UseRef || !*allRes[1].UseRef || !*allRes[2].UseRef {
+		t.Fatalf("expected all mode [T,T,T], got %+v", allRes)
+	}
+	noneRes := applyIPRefModeToSlides(append([]BatchSlidePlan(nil), rawSlides...), IPRefModeNone, true)
+	if *noneRes[0].UseRef || *noneRes[1].UseRef || *noneRes[2].UseRef {
+		t.Fatalf("expected none mode [F,F,F], got %+v", noneRes)
+	}
+
+	// 3. Verify runTopicImages delivers IP ref ONLY to slides where UseRef==true (not slide 1!)
+	sim := XHSBatchDoc{
+		ID:            "xhsb_ip_per_slide",
+		Title:         "吃播IP分镜测试",
+		Status:        "paused",
+		GateMode:      GateAuto,
+		StyleStrategy: StyleStrategySingle,
+		OnError:       OnErrorPause,
+		Persona: PersonaProfile{
+			Name:          "吃播IP博主",
+			Niche:         "吃播博主",
+			IPDescription: "圆框眼镜短发女孩，穿鹅黄色卫衣",
+			IPRefMode:     IPRefModeAuto,
+			RefSpecs:      []generateItemRef{{Path: refPath, Label: "ip_avatar.png", Role: "角色长相"}},
+		},
+		VisualConfig: BatchVisualConfig{
+			ModelRef:   "mockxhs:img-1",
+			Style1:     "FA-002",
+			Resolution: "1k",
+			Ratio:      "3:4",
+			IPRefMode:  IPRefModeAuto,
+		},
+		CopyConfig: BatchCopyConfig{Platform: "xiaohongshu", ModelRef: "mockxhs:txt-1"},
+		Items: []BatchTopicItem{
+			{
+				ID:            "tp_ip_1",
+				Index:         0,
+				Topic:         "深夜便利店关东煮测评",
+				ImageCount:    3,
+				Enabled:       true,
+				Status:        "plan_ready",
+				ResolvedStyle: "FA-002",
+				PlanSlides:    rawSlides,
+			},
+		},
+	}
+	srv.xhsBatch().mu.Lock()
+	if err := srv.xhsBatch().saveDocLocked(&sim); err != nil {
+		srv.xhsBatch().mu.Unlock()
+		t.Fatalf("saveDocLocked: %v", err)
+	}
+	srv.xhsBatch().mu.Unlock()
+
+	rrResume := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+sim.ID+"/resume", nil)
+	if rrResume.Code != 200 {
+		t.Fatalf("resume failed: %d %s", rrResume.Code, rrResume.Body.String())
+	}
+	done := waitForBatchStatus(t, srv, sim.ID, "completed")
+	imgs, err := srv.DB.Images(done.Items[0].RunID)
+	if err != nil || len(imgs) != 3 {
+		t.Fatalf("expected 3 generated images, got err=%v len=%d", err, len(imgs))
+	}
+	// Check stored per-slide refs in image Meta: slide 0 -> 1 ref, slide 1 -> 0 refs, slide 2 -> 1 ref
+	refCountOf := func(rawMeta json.RawMessage) int {
+		var meta struct {
+			Refs     []string          `json:"refs"`
+			RefSpecs []generateItemRef `json:"refSpecs"`
+		}
+		_ = json.Unmarshal(rawMeta, &meta)
+		if len(meta.RefSpecs) > 0 {
+			return len(meta.RefSpecs)
+		}
+		return len(meta.Refs)
+	}
+	c0, c1, c2 := refCountOf(imgs[0].Meta), refCountOf(imgs[1].Meta), refCountOf(imgs[2].Meta)
+	if c0 != 1 || c1 != 0 || c2 != 1 {
+		t.Fatalf("expected per-slide refs [1, 0, 1], got [%d, %d, %d] (metas=%s | %s | %s)", c0, c1, c2, string(imgs[0].Meta), string(imgs[1].Meta), string(imgs[2].Meta))
+	}
+	if !strings.Contains(imgs[0].Prompt, "参考图使用说明") || strings.Contains(imgs[1].Prompt, "参考图使用说明") || !strings.Contains(imgs[2].Prompt, "参考图使用说明") {
+		t.Fatalf("expected ref directive only on slides 0 & 2, got prompts: [0]=%v [1]=%v [2]=%v",
+			strings.Contains(imgs[0].Prompt, "参考图使用说明"),
+			strings.Contains(imgs[1].Prompt, "参考图使用说明"),
+			strings.Contains(imgs[2].Prompt, "参考图使用说明"))
 	}
 }

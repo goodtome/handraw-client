@@ -1461,6 +1461,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     renderDrawer: () => renderDrawer(),
     saveCanvas: () => saveCanvas(),
     normalizeRefList,
+    openRefPickerForList,
   });
 
   const workspaceArea = el("div", { class: "pc-workspace" },

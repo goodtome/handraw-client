@@ -43,6 +43,15 @@ const STYLE_STRATEGY_LABELS = {
   ai_auto: "AI 自由决定",
 };
 
+const IP_REF_MODES = [
+  { id: "auto", label: "✨ AI 按分镜智能决定（推荐）", short: "智能出镜" },
+  { id: "cover_summary", label: "🎯 仅封面与结尾页出镜", short: "首尾出镜" },
+  { id: "all", label: "🪪 每页都带 IP 形象", short: "全页出镜" },
+  { id: "none", label: "🚫 本批暂不带参考图", short: "暂不带图" },
+];
+
+const IP_REF_MODE_SHORT = Object.fromEntries(IP_REF_MODES.map((m) => [m.id, m.short]));
+
 const TOPIC_STATUS_META = {
   pending: { label: "待执行", cls: "" },
   planning: { label: "规划分镜中…", cls: "badge-accent" },
@@ -96,6 +105,9 @@ export function normalizeXhsBatchNode(n, catalog) {
       tone: String(n.tone || "干货种草"),
       pillars: String(n.pillars || ""),
       taboos: String(n.taboos || ""),
+      ipDescription: String(n.ipDescription || ""),
+      refSpecs: Array.isArray(n.refSpecs) ? n.refSpecs.filter(Boolean) : [],
+      ipRefMode: ["auto", "cover_summary", "all", "none"].includes(n.ipRefMode) ? n.ipRefMode : "auto",
       defaultStyle: String(n.defaultStyle || ""),
       defaultLayout: String(n.defaultLayout || ""),
       defaultRatio: String(n.defaultRatio || "3:4"),
@@ -138,6 +150,7 @@ export function normalizeXhsBatchNode(n, catalog) {
       ratio: String(n.ratio || "3:4"),
       stylePool: Array.isArray(n.stylePool) ? n.stylePool.filter(Boolean) : [defStyle],
       onError: n.onError === "skip" ? "skip" : "pause",
+      ipRefMode: ["auto", "cover_summary", "all", "none"].includes(n.ipRefMode) ? n.ipRefMode : "",
       modelRef: String(n.modelRef || ""),
       resolution: ["1k", "2k", "4k"].includes(n.resolution) ? n.resolution : "1k",
       platform: String(n.platform || "xiaohongshu"),
@@ -160,13 +173,18 @@ export function createXhsBatchController({
   renderDrawer,
   saveCanvas,
   normalizeRefList,
+  openRefPickerForList,
 }) {
   let personasCache = [];
   let personasLoaded = false;
   const batchDetails = new Map(); // batchId -> { batch, stats, runs, posts, running }
   const busyNodes = new Set();
   let drawerRenderSeq = 0;
-  let drawerFilter = "all"; // all | active | done | issue
+  let drawerFilter = "all"; // all | active | done | issue | pending
+  let drawerSearch = "";
+  let drawerPageLimit = 15;
+  let drawerSelectedTopicId = "";
+  let drawerLastAutoCanaryBatchId = "";
   let sseRefreshTimer = null;
   let activeBannerEl = null;
   let activeBannerBatchId = "";
@@ -319,11 +337,15 @@ export function createXhsBatchController({
       if (!whitespace) whitespace = String(firstVal(f.whitespace) || "").trim();
       if (Array.isArray(f.refs)) refs = [...refs, ...f.refs];
     }
+    const personaRefs = normalizeRefList
+      ? normalizeRefList(personaNode?.refSpecs || [], "角色长相", String(personaNode?.ipDescription || "").trim())
+      : [];
     for (const rn of refNodes) {
       if (Array.isArray(rn.refs)) refs = [...refs, ...rn.refs];
     }
 
-    const cleanRefs = normalizeRefList ? normalizeRefList(refs) : [];
+    const cleanRefs = normalizeRefList ? normalizeRefList([...personaRefs, ...refs]) : [];
+    const ipRefMode = runnerNode.ipRefMode || personaNode?.ipRefMode || "auto";
     const fallbackStyle = defaultFreeStyleCode(catalog?.styles) || "FA-002";
     // Runner's own style1/layout/ratio is the single source of truth; upstream parameters act only as optional extras.
     return {
@@ -338,9 +360,11 @@ export function createXhsBatchController({
       mood,
       mode,
       whitespace,
+      ipRefMode,
       refs: cleanRefs.map((r) => r.path),
       refSpecs: cleanRefs,
       refCount: cleanRefs.length,
+      personaRefCount: personaRefs.length,
     };
   }
 
@@ -375,6 +399,10 @@ export function createXhsBatchController({
     const presetId = String(pNode.presetId || "").trim();
     const isCustom = !presetId || presetId === CUSTOM_PRESET_ID;
     const nicheName = derivePersonaNameFromNiche(pNode.niche);
+    const ipDesc = String(pNode.ipDescription || "").trim();
+    const cleanIpRefs = normalizeRefList
+      ? normalizeRefList(pNode.refSpecs || [], "角色长相", ipDesc).slice(0, 3)
+      : [];
     return {
       id: isCustom || isBuiltinPresetId(presetId) ? "" : presetId,
       name: (isCustom ? (nicheName || pNode.name) : (pNode.name || nicheName)) || pNode.title || "博主身份",
@@ -383,6 +411,9 @@ export function createXhsBatchController({
       tone: pNode.tone || "干货种草",
       pillars: pNode.pillars || "",
       taboos: pNode.taboos || "",
+      ipDescription: ipDesc,
+      refSpecs: cleanIpRefs,
+      ipRefMode: pNode.ipRefMode || "auto",
       defaultStyle: pNode.defaultStyle || "",
       defaultLayout: pNode.defaultLayout || "",
       defaultRatio: pNode.defaultRatio || "3:4",
@@ -614,6 +645,9 @@ export function createXhsBatchController({
         node.tone = "干货种草";
         node.pillars = "";
         node.taboos = "";
+        node.ipDescription = "";
+        node.refSpecs = [];
+        node.ipRefMode = "auto";
         node.defaultStyle = "";
         node.defaultLayout = "";
         nicheIn.value = "";
@@ -622,8 +656,7 @@ export function createXhsBatchController({
         pillarsIn.value = "";
         taboosIn.value = "";
         syncDelBtn();
-        recordEdit(false);
-        nicheIn.focus();
+        recordEdit(true);
         toast("已切换为空白自定义身份，请填写博主身份定位");
         return;
       }
@@ -636,6 +669,9 @@ export function createXhsBatchController({
       node.tone = picked.tone || "干货种草";
       node.pillars = picked.pillars || "";
       node.taboos = picked.taboos || "";
+      node.ipDescription = picked.ipDescription || "";
+      node.refSpecs = Array.isArray(picked.refSpecs) ? picked.refSpecs.map((r) => ({ ...r })) : [];
+      node.ipRefMode = picked.ipRefMode || "auto";
       if (picked.defaultRatio) node.defaultRatio = picked.defaultRatio;
       if (picked.defaultImageCount) node.defaultImageCount = picked.defaultImageCount;
       recordEdit(true);
@@ -771,6 +807,92 @@ export function createXhsBatchController({
       recordEdit(false);
     });
 
+    // Fixed IP character reference images (persisted with persona!)
+    const ipRefs = normalizeRefList
+      ? normalizeRefList(node.refSpecs || [], "角色长相", String(node.ipDescription || "").trim()).slice(0, 3)
+      : [];
+    const pickIpRefs = () => {
+      if (!openRefPickerForList) {
+        toast("参考图选择器暂不可用");
+        return;
+      }
+      openRefPickerForList(ipRefs, {
+        defaultRole: "角色长相",
+        defaultNote: String(node.ipDescription || "").trim(),
+        title: "选择固定 IP 形象参考图（建议 1~3 张）",
+        onPicked: (next) => {
+          node.refSpecs = (Array.isArray(next) ? next : []).slice(0, 3).map((r) => ({
+            ...r,
+            role: r.role || "角色长相",
+          }));
+          detachBuiltinOnEdit();
+          recordEdit(true);
+        },
+      });
+    };
+
+    const ipSection = el("div", { class: "col pc-xhs-ip-box", style: { gap: "6px" } },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+        el("span", { class: "pc-xhs-sec-label" }, `🪪 固定 IP 形象参考图${ipRefs.length ? ` (${ipRefs.length}/3)` : "（可选）"}`),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { padding: "2px 8px", fontSize: "11px" },
+          onClick: pickIpRefs,
+        }, ipRefs.length ? "更换/添加" : "+ 上传/选择")
+      )
+    );
+    if (ipRefs.length) {
+      const thumbRow = el("div", { class: "pc-xhs-ip-thumbs" });
+      ipRefs.forEach((rf, rIdx) => {
+        thumbRow.appendChild(el("div", { class: "pc-xhs-ip-thumb" },
+          el("img", {
+            src: localImg(rf.path, 160),
+            alt: rf.label || `IP参考图 ${rIdx + 1}`,
+            title: `${rf.label || `IP参考图 ${rIdx + 1}`}（点击预览）`,
+            onClick: () => openMediaLightbox({
+              items: ipRefs.map((x, k) => ({ path: x.path, title: x.label || `IP 参考图 ${k + 1}` })),
+              index: rIdx,
+              title: "固定 IP 形象参考图",
+            }),
+          }),
+          el("button", {
+            type: "button",
+            class: "pc-xhs-ip-thumb-x",
+            title: "移除此参考图",
+            onClick: (e) => {
+              e.stopPropagation();
+              node.refSpecs = ipRefs.filter((_, k) => k !== rIdx);
+              detachBuiltinOnEdit();
+              recordEdit(true);
+            },
+          }, "×")
+        ));
+      });
+      const ipDescIn = el("input", {
+        class: "input",
+        type: "text",
+        value: node.ipDescription || "",
+        placeholder: "IP 外貌特征：如 圆框眼镜短发女孩，鹅黄色卫衣（可选）",
+      });
+      ipDescIn.addEventListener("input", () => {
+        node.ipDescription = ipDescIn.value;
+        detachBuiltinOnEdit();
+        recordEdit(false);
+      });
+      appendNodes(ipSection,
+        thumbRow,
+        ipDescIn,
+        el("div", { class: "muted", style: { fontSize: "10.5px", lineHeight: "1.4" } },
+          "规划分镜时 AI 将自动判断哪些页需要 IP 出镜、哪些纯干货页保持纯画面，并随「存为常用」一起保存。"
+        )
+      );
+    } else {
+      ipSection.appendChild(el("div", { class: "muted", style: { fontSize: "10.5px", lineHeight: "1.4" } },
+        "设置后，AI 分镜会自动决定哪些页带固定 IP 形象出镜，哪些清单/对比页不传参考图。"
+      ));
+    }
+
     appendNodes(wrap,
       el("div", { class: "row", style: { gap: "6px", flexWrap: "nowrap" } }, presetSel, savePresetBtn, delPresetBtn),
       el("label", { class: "pc-xhs-field" }, el("span", null, "博主身份定位"), nicheIn),
@@ -780,7 +902,8 @@ export function createXhsBatchController({
         toneSel
       ),
       el("label", { class: "pc-xhs-field" }, el("span", null, "内容方向"), pillarsIn),
-      el("label", { class: "pc-xhs-field" }, el("span", null, "禁忌/避雷"), taboosIn)
+      el("label", { class: "pc-xhs-field" }, el("span", null, "禁忌/避雷"), taboosIn),
+      ipSection
     );
     return [wrap];
   }
@@ -1304,10 +1427,14 @@ export function createXhsBatchController({
           applyToFailed: true,
         });
       }
+      const prevStatus = batchDetails.get(batchId)?.batch?.status || "";
       const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/resume`, {});
       if (res?.batch) batchDetails.set(batchId, { ...(batchDetails.get(batchId) || {}), ...res });
       state.activeBatchId = batchId;
       state.activePanel = "batch";
+      if (prevStatus === "paused_canary" || prevStatus === "paused_plan_review") {
+        drawerSelectedTopicId = "";
+      }
       hideRecoverBannerIfMatch(batchId);
       toast("已同步最新配置并从断点继续执行");
       renderWorkspace();
@@ -1352,12 +1479,15 @@ export function createXhsBatchController({
     const enabledTopics = payload.items.filter((it) => it.enabled);
     const estImages = enabledTopics.reduce((acc, it) => acc + it.imageCount, 0);
 
+    const curIpMode = visualConfig.ipRefMode || "auto";
     // 1. Input status pills (never shows misleading "主画风" when in pool/ai_auto mode!)
     const statusRow = el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } });
     appendNodes(statusRow,
       el("span", { class: "badge" + (pNode ? " badge-ok" : " badge-warn") }, pNode ? "身份 ✓" : "待连身份"),
       el("span", { class: "badge" + (tNode && enabledTopics.length ? " badge-ok" : " badge-warn") }, tNode ? `选题 ${enabledTopics.length}/${payload.items.length} 篇 · ${estImages} 图` : "待连选题"),
-      visualConfig.refCount > 0 ? el("span", { class: "badge badge-accent" }, `固定参考图 ${visualConfig.refCount} 张`) : null
+      visualConfig.refCount > 0
+        ? el("span", { class: "badge badge-accent" }, `🪪 IP 参考图 ×${visualConfig.refCount} · ${IP_REF_MODE_SHORT[curIpMode] || "智能出镜"}`)
+        : null
     );
 
     // 2. Unified Style Strategy (3-tab segmented switch: 单风格 | 风格池 | AI 决定)
@@ -1581,6 +1711,19 @@ export function createXhsBatchController({
       );
     }
 
+    const ipModeField = visualConfig.refCount > 0
+      ? (() => {
+          const sel = el("select", { class: "select select-sm", "aria-label": "IP 参考图出镜策略" },
+            ...IP_REF_MODES.map((m) => el("option", { value: m.id, selected: curIpMode === m.id }, m.label))
+          );
+          sel.addEventListener("change", () => {
+            node.ipRefMode = sel.value;
+            recordEdit(true);
+          });
+          return el("label", { class: "pc-xhs-field" }, el("span", null, "🪪 IP 形象出镜策略（分镜级传参考图）"), sel);
+        })()
+      : null;
+
     appendNodes(wrap,
       statusRow,
       el("div", { class: "col", style: { gap: "6px" } },
@@ -1589,6 +1732,7 @@ export function createXhsBatchController({
         stylePanel
       ),
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, layoutBtn, ratioSel),
+      ipModeField,
       el("label", { class: "pc-xhs-field" }, el("span", null, "审核节奏 (Gate 2)"), gateSel),
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, errSel),
       el("label", { class: "pc-xhs-field" }, el("span", null, "生图模型与清晰度"), mSel),
@@ -1599,7 +1743,7 @@ export function createXhsBatchController({
     return [wrap];
   }
 
-  // ==================== Batch Drawer (Race-Free, Clean, Scannable) ====================
+  // ==================== Batch Drawer (L0 Sticky + L1 Master Directory + L2 Focused Detail) ====================
   async function renderBatchDrawer(drawerBody, drawerTitle) {
     const mySeq = ++drawerRenderSeq;
     drawerTitle.textContent = "📊 批量进度与笔记合集";
@@ -1614,6 +1758,12 @@ export function createXhsBatchController({
     // Abort stale async renders to guarantee zero duplicate DOM blocks!
     if (mySeq !== drawerRenderSeq || state.activePanel !== "batch") return;
 
+    const wasSearchFocused = Boolean(
+      drawerBody.contains(document.activeElement)
+      && document.activeElement?.dataset?.xhsDrawerSearch === "1"
+    );
+    const prevSearchSelStart = wasSearchFocused ? (document.activeElement.selectionStart ?? drawerSearch.length) : 0;
+
     clear(drawerBody);
     if (!detail?.batch) {
       drawerBody.appendChild(el("div", { class: "muted", style: { padding: "14px" } }, "找不到该批次记录。"));
@@ -1621,14 +1771,35 @@ export function createXhsBatchController({
     }
 
     const { batch, stats, runs = {}, posts = {} } = detail;
+    const allItems = batch.items || [];
     const runnerNode = (state.graph.nodes || []).find((n) => n.type === "batch_runner" && n.batchId === batchId) || null;
     const statusMeta = BATCH_STATUS_META[batch.status] || BATCH_STATUS_META.idle;
     const isRunning = batch.status === "running";
     const isPaused = ["paused", "paused_canary", "paused_plan_review", "paused_error", "paused_recovered"].includes(batch.status);
     const pct = stats.enabled > 0 ? Math.round(((stats.done + stats.partial) / stats.enabled) * 100) : 0;
+    const batchIpRefCount = (batch.persona?.refSpecs?.length || 0) || (batch.visualConfig?.refSpecs?.length || 0) || (batch.visualConfig?.refs?.length || 0);
+    const batchIpMode = batch.visualConfig?.ipRefMode || batch.persona?.ipRefMode || "auto";
+    const hasBatchIPRefs = batchIpRefCount > 0 && batchIpMode !== "none";
 
-    // 1. Clean compact summary header
-    const headerCard = el("div", { class: "card col pc-xhs-drawer-head", style: { padding: "12px", gap: "8px" } });
+    // Auto-focus Topic #1 in L2 once when entering canary pause so user can immediately inspect & approve (#274)
+    if (batch.status === "paused_canary" && drawerLastAutoCanaryBatchId !== `${batch.id}:${batch.updatedAt || ""}`) {
+      const firstDone = allItems.find((it) => it.enabled && ["done", "partial"].includes(it.status)) || allItems[0];
+      if (firstDone?.id) drawerSelectedTopicId = firstDone.id;
+      drawerLastAutoCanaryBatchId = `${batch.id}:${batch.updatedAt || ""}`;
+    }
+    if (drawerSelectedTopicId && !allItems.some((it) => it.id === drawerSelectedTopicId)) {
+      drawerSelectedTopicId = "";
+    }
+
+    const slideUsesIp = (sl, sIdx, total) => {
+      if (!hasBatchIPRefs) return false;
+      if (typeof sl?.useRef === "boolean") return sl.useRef;
+      if (batchIpMode === "all") return true;
+      return sIdx === 0 || sl?.role === "cover" || sl?.role === "summary" || (total >= 3 && sIdx === total - 1);
+    };
+
+    // ---------- L0: Sticky Control Header ----------
+    const headerCard = el("div", { class: "card col pc-xhs-drawer-head pc-xhs-drawer-sticky", style: { padding: "11px 12px", gap: "7px" } });
     const headerActions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
     appendNodes(headerActions,
       isRunning ? el("button", { type: "button", class: "btn btn-sm", onClick: () => pauseBatch(batchId) }, "⏸ 暂停批跑") : null,
@@ -1637,17 +1808,17 @@ export function createXhsBatchController({
         class: "btn btn-sm btn-primary",
         onClick: () => resumeBatch(batchId, runnerNode),
       }, batch.status === "paused_canary" ? "✅ 首篇满意，继续跑剩余" : batch.status === "paused_plan_review" ? "✅ 确认分镜，开始出图" : "▶ 继续执行") : null,
-      (stats.done + stats.partial > 0) ? el("button", { type: "button", class: "btn btn-sm", onClick: () => exportAllBatchPosts(batchId) }, "📦 批量导出") : null,
+      (stats.done + stats.partial > 0) ? el("button", { type: "button", class: "btn btn-sm", onClick: () => exportAllBatchPosts(batchId) }, "📦 导出") : null,
       (detail.outputRelDir || detail.outputDir) ? el("button", {
         type: "button",
         class: "btn btn-sm",
         title: "在文件管理器中打开本批次图片根目录",
         onClick: () => revealWorkPath({ relDir: detail.outputRelDir || "", path: detail.outputDir || "", create: true }),
-      }, "📂 打开批次目录") : null,
+      }, "📂 目录") : null,
       (isPaused && runnerNode) ? el("button", {
         type: "button",
         class: "btn btn-sm",
-        title: "将当前画布上修改后的风格/参数同步到本批未开始与失败篇目",
+        title: "将当前画布上修改后的风格/参数/IP策略同步到本批未开始与失败篇目",
         onClick: async () => {
           const { payload } = buildBatchPayloadFromNode(runnerNode);
           await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, {
@@ -1662,19 +1833,21 @@ export function createXhsBatchController({
           toast("已将最新配置同步至后续及失败篇目");
           renderDrawer();
         },
-      }, "↻ 同步新配置") : null
+      }, "↻ 同步配置") : null
     );
 
     appendNodes(headerCard,
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-        el("strong", { style: { fontSize: "13.5px" } }, batch.title || "批量小红书任务"),
-        el("span", { class: "badge " + statusMeta.cls }, statusMeta.label)
+        el("strong", { style: { fontSize: "13.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, batch.title || "批量小红书任务"),
+        el("span", { class: "badge " + statusMeta.cls, style: { flexShrink: "0" } }, statusMeta.label)
       ),
       el("div", { class: "pc-xhs-progress-track" },
         el("div", { class: "pc-xhs-progress-fill", style: { width: `${pct}%` } })
       ),
-      el("div", { class: "row", style: { justifyContent: "space-between", fontSize: "11.5px" } },
-        el("span", { class: "muted" }, `${STYLE_STRATEGY_LABELS[batch.styleStrategy] || batch.styleStrategy} · 篇目 ${stats.done + stats.partial}/${stats.enabled}`),
+      el("div", { class: "row", style: { justifyContent: "space-between", fontSize: "11.5px", gap: "6px", flexWrap: "wrap" } },
+        el("span", { class: "muted" },
+          `${STYLE_STRATEGY_LABELS[batch.styleStrategy] || batch.styleStrategy} · 篇目 ${stats.done + stats.partial}/${stats.enabled}${hasBatchIPRefs ? ` · 🪪 IP(${IP_REF_MODE_SHORT[batchIpMode] || "智能"})` : ""}`
+        ),
         el("span", { class: "muted mono" }, `配图 ${stats.doneImages}/${stats.totalImages}`)
       ),
       batch.pauseReason ? el("div", { class: "pc-xhs-pause-note" }, batch.pauseReason) : null,
@@ -1685,50 +1858,80 @@ export function createXhsBatchController({
           class: "btn btn-sm",
           style: { padding: "1px 6px", fontSize: "10.5px" },
           onClick: async () => toast((await copyText(detail.outputDir)) ? "已复制批次目录路径" : "复制失败"),
-        }, "复制路径")
+        }, "复制")
       ) : null,
       headerActions
     );
 
-    // 2. Filter bar (All / Running / Done / Pending & Issues)
-    const allItems = batch.items || [];
-    const activeCount = allItems.filter((it) => ["planning", "generating", "copywriting", "assembling"].includes(it.status)).length;
-    const doneCount = allItems.filter((it) => it.status === "done").length;
-    const issueCount = allItems.filter((it) => ["failed", "partial", "copy_failed"].includes(it.status)).length;
-    const filterBar = el("div", { class: "pc-xhs-filter-bar", role: "tablist" },
-      ...[
-        ["all", `全部 (${allItems.length})`],
-        ["done", `已完成 (${doneCount})`],
-        ["active", `进行中 (${activeCount})`],
-        ["issue", `待处理/异常 (${issueCount})`],
-      ].map(([fid, flabel]) => el("button", {
-        type: "button",
-        class: "pc-xhs-filter-pill" + (drawerFilter === fid ? " is-active" : ""),
-        onClick: () => { drawerFilter = fid; renderDrawer(); },
-      }, flabel))
-    );
+    const contentHost = el("div", { class: "col", style: { gap: "8px", marginTop: "8px" } });
 
-    const visibleItems = allItems.filter((it) => {
-      if (drawerFilter === "done") return it.status === "done";
-      if (drawerFilter === "active") return ["planning", "plan_ready", "generating", "copywriting", "assembling"].includes(it.status);
-      if (drawerFilter === "issue") return ["failed", "partial", "copy_failed", "pending"].includes(it.status);
+    const matchesFilter = (it, flt, q) => {
+      if (flt === "done" && it.status !== "done") return false;
+      if (flt === "active" && !["planning", "plan_ready", "generating", "copywriting", "assembling"].includes(it.status)) return false;
+      if (flt === "issue" && !["failed", "partial", "copy_failed"].includes(it.status)) return false;
+      if (flt === "pending" && it.status !== "pending") return false;
+      if (q) {
+        const needle = q.toLowerCase();
+        const hay = `${it.topic || ""} ${it.resolvedStyle || ""} ${it.styleOverride || ""} ${posts[it.postId]?.title || ""}`.toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
       return true;
-    });
+    };
 
-    // 3. Per-topic cards
-    const listWrap = el("div", { class: "col", style: { gap: "8px" } });
-    if (!visibleItems.length) {
-      listWrap.appendChild(el("div", { class: "muted", style: { padding: "14px", textAlign: "center", fontSize: "12px" } }, "当前筛选下暂无篇目"));
-    }
+    // ---------- L2: Focused Single-Topic Detail View ----------
+    const renderDetailLevel = (selectedItem) => {
+      clear(contentHost);
+      const navList = allItems.filter((it) => matchesFilter(it, drawerFilter, drawerSearch.trim()));
+      const effectiveNav = navList.some((it) => it.id === selectedItem.id) ? navList : allItems;
+      const navPos = Math.max(0, effectiveNav.findIndex((it) => it.id === selectedItem.id));
+      const prevItem = navPos > 0 ? effectiveNav[navPos - 1] : null;
+      const nextItem = navPos < effectiveNav.length - 1 ? effectiveNav[navPos + 1] : null;
 
-    visibleItems.forEach((it) => {
-      const idx = it.index ?? 0;
-      const tm = TOPIC_STATUS_META[it.status] || { label: it.status, cls: "" };
-      const runObj = it.runId ? runs[it.runId] : null;
-      const postObj = it.postId ? posts[it.postId] : null;
+      const idx = selectedItem.index ?? 0;
+      const tm = TOPIC_STATUS_META[selectedItem.status] || { label: selectedItem.status, cls: "" };
+      const runObj = selectedItem.runId ? runs[selectedItem.runId] : null;
+      const postObj = selectedItem.postId ? posts[selectedItem.postId] : null;
       const imgs = runObj?.images || [];
-
       const doneImgs = imgs.filter((im) => im.status === "done" && (im.path || im.thumb));
+      const slides = Array.isArray(selectedItem.planSlides) ? selectedItem.planSlides : [];
+      const ipSlideCount = slides.filter((sl, sIdx) => slideUsesIp(sl, sIdx, slides.length)).length;
+
+      const navBar = el("div", { class: "pc-xhs-detail-nav" },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            drawerSelectedTopicId = "";
+            renderMasterLevel();
+          },
+        }, `← 全部 (${allItems.length})`),
+        el("span", { class: "muted mono", style: { fontSize: "11.5px" } }, `第 ${navPos + 1} / ${effectiveNav.length} 篇`),
+        el("div", { class: "row", style: { gap: "4px" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: !prevItem,
+            title: prevItem ? `上一篇：${prevItem.topic}` : "已是第一篇",
+            onClick: () => {
+              if (!prevItem) return;
+              drawerSelectedTopicId = prevItem.id;
+              renderDetailLevel(prevItem);
+            },
+          }, "‹"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: !nextItem,
+            title: nextItem ? `下一篇：${nextItem.topic}` : "已是最后一篇",
+            onClick: () => {
+              if (!nextItem) return;
+              drawerSelectedTopicId = nextItem.id;
+              renderDetailLevel(nextItem);
+            },
+          }, "›")
+        )
+      );
+
       const openTopicLightbox = (clickedIm) => {
         const list = doneImgs.length ? doneImgs : [clickedIm].filter(Boolean);
         const startIdx = Math.max(0, list.findIndex((x) => (clickedIm?.id && x.id === clickedIm.id) || (clickedIm?.path && x.path === clickedIm.path)));
@@ -1736,50 +1939,110 @@ export function createXhsBatchController({
           items: list.map((x, k) => ({
             path: x.path || x.thumb,
             thumb: x.thumb || x.path,
-            title: x.theme || `${it.topic || `第 ${idx + 1} 篇`} · 图 ${k + 1}`,
+            title: x.theme || `${selectedItem.topic || `第 ${idx + 1} 篇`} · 图 ${k + 1}`,
             width: x.width || 0,
             height: x.height || 0,
             imageId: x.id || "",
-            runId: it.runId || "",
+            runId: selectedItem.runId || "",
             raw: x,
           })),
           index: startIdx,
-          title: it.topic || `第 ${idx + 1} 篇`,
+          title: selectedItem.topic || `第 ${idx + 1} 篇`,
         });
       };
 
-      const thumbStrip = imgs.length
-        ? el("div", { class: "pc-xhs-thumb-strip" },
+      // 3-column image grid with P# & IP corner tag
+      const imgGrid = imgs.length
+        ? el("div", { class: "pc-xhs-detail-grid" },
             ...imgs.map((im, iIdx) => {
+              const sl = slides[iIdx];
+              const usedIp = slideUsesIp(sl, iIdx, slides.length || imgs.length);
+              const tagEl = el("span", { class: "pc-xhs-grid-tag" + (usedIp ? " is-ip" : "") }, usedIp ? `P${iIdx + 1} · IP` : `P${iIdx + 1}`);
               if (im.status === "done" && (im.thumb || im.path)) {
-                return el("img", {
-                  src: localImg(im.thumb || im.path, 240),
-                  alt: `图 ${iIdx + 1}`,
-                  loading: "lazy",
-                  title: `${im.theme || `图 ${iIdx + 1}`}（点击放大查看，支持缩放与左右翻页）`,
-                  onClick: () => openTopicLightbox(im),
-                });
+                return el("div", { class: "pc-xhs-detail-cell", onClick: () => openTopicLightbox(im) },
+                  el("img", {
+                    src: localImg(im.thumb || im.path, 360),
+                    alt: `图 ${iIdx + 1}`,
+                    loading: "lazy",
+                    title: `${im.theme || `图 ${iIdx + 1}`}（点击放大查看）`,
+                  }),
+                  tagEl
+                );
               }
-              return el("div", { class: "pc-xhs-thumb-slot " + (im.status === "failed" ? "is-failed" : "") },
-                im.status === "failed" ? "失败" : (im.status === "running" ? "绘制" : "排队")
+              return el("div", { class: "pc-xhs-detail-cell is-slot " + (im.status === "failed" ? "is-failed" : "") },
+                el("span", null, im.status === "failed" ? "生成失败" : (im.status === "running" ? "绘制中…" : "排队中")),
+                tagEl
               );
             })
           )
+        : el("div", { class: "muted", style: { fontSize: "11.5px", padding: "8px 10px", background: "var(--paper)", borderRadius: "8px", border: "1px dashed var(--line)" } },
+            slides.length ? "已完成分镜规划，尚未出图；可在下方审改分镜与 IP 出镜开关。" : "等待规划分镜与出图…"
+          );
+
+      // Copy summary card
+      const copyTitle = postObj?.title || selectedItem.copyResult?.activeTitle || "";
+      const copyContent = selectedItem.copyResult?.content || "";
+      const copyCard = (copyTitle || copyContent)
+        ? el("div", { class: "col pc-xhs-copy-preview", style: { gap: "4px" } },
+            copyTitle ? el("strong", { style: { fontSize: "12.5px" } }, `📝 ${copyTitle}`) : null,
+            copyContent ? el("div", { class: "pc-xhs-copy-excerpt muted" }, copyContent) : null
+          )
         : null;
 
+      // Slide plan editor with per-slide IP reference toggle (#273)
       let slidesBox = null;
-      if (Array.isArray(it.planSlides) && it.planSlides.length) {
-        const det = el("details", { class: "pc-xhs-slides-details", open: batch.status === "paused_plan_review" && idx === 0 },
-          el("summary", null, `📑 分镜脚本（${it.planSlides.length} 页）`)
+      if (slides.length) {
+        const slidesSummary = el("summary", null,
+          `📑 分镜脚本（${slides.length} 页${hasBatchIPRefs ? ` · 🪪 ${ipSlideCount} 页带 IP` : ""}）`
         );
-        const slidesEditor = el("div", { class: "col", style: { gap: "6px", marginTop: "6px" } });
-        it.planSlides.forEach((sl, sIdx) => {
+        const updateSlidesSummary = () => {
+          const curIpCnt = slides.filter((s, k) => slideUsesIp(s, k, slides.length)).length;
+          slidesSummary.textContent = `📑 分镜脚本（${slides.length} 页${hasBatchIPRefs ? ` · 🪪 ${curIpCnt} 页带 IP` : ""}）`;
+        };
+        const det = el("details", {
+          class: "pc-xhs-slides-details",
+          open: batch.status === "paused_plan_review" || selectedItem.status === "plan_ready" || !imgs.length,
+        }, slidesSummary);
+        const slidesEditor = el("div", { class: "col", style: { gap: "7px", marginTop: "8px" } });
+        const roleLabels = { cover: "封面", body: "干货", summary: "结尾" };
+        slides.forEach((sl, sIdx) => {
           const thIn = el("input", { class: "input", type: "text", value: sl.theme || "", placeholder: "画面视觉描述" });
           thIn.addEventListener("input", () => { sl.theme = thIn.value; });
           const txIn = el("input", { class: "input", type: "text", value: sl.text || "", placeholder: "画面文字" });
           txIn.addEventListener("input", () => { sl.text = txIn.value; });
-          slidesEditor.appendChild(el("div", { class: "pc-xhs-slide-edit-row" },
-            el("span", { class: "muted mono", style: { fontSize: "11px" } }, `P${sIdx + 1}`),
+
+          let ipToggleBtn = null;
+          if (hasBatchIPRefs) {
+            const paintToggle = () => {
+              const on = slideUsesIp(sl, sIdx, slides.length);
+              ipToggleBtn.className = "pc-xhs-slide-ip-btn" + (on ? " is-on" : "");
+              ipToggleBtn.textContent = on ? "🪪 带 IP" : "📄 纯画面";
+              ipToggleBtn.title = `${sl.refReason ? `${sl.refReason} · ` : ""}${isRunning ? "运行中暂不可切换" : "点击切换本页是否传入 IP 参考图"}`;
+            };
+            ipToggleBtn = el("button", {
+              type: "button",
+              class: "pc-xhs-slide-ip-btn",
+              disabled: isRunning,
+              onClick: () => {
+                const next = !slideUsesIp(sl, sIdx, slides.length);
+                sl.useRef = next;
+                sl.refReason = next ? "手动设为带 IP" : "手动设为纯画面";
+                paintToggle();
+                updateSlidesSummary();
+              },
+            });
+            paintToggle();
+          }
+
+          slidesEditor.appendChild(el("div", { class: "col pc-xhs-slide-card", style: { gap: "5px" } },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+              el("div", { class: "row", style: { gap: "5px", alignItems: "center" } },
+                el("span", { class: "muted mono", style: { fontSize: "11px", fontWeight: "600" } }, `P${sIdx + 1}`),
+                sl.role ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, roleLabels[sl.role] || sl.role) : null,
+                sl.refReason && hasBatchIPRefs ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, `· ${sl.refReason}`) : null
+              ),
+              ipToggleBtn
+            ),
             thIn,
             txIn
           ));
@@ -1791,12 +2054,12 @@ export function createXhsBatchController({
             onClick: async () => {
               try {
                 await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, { items: batch.items });
-                toast(`已保存第 ${idx + 1} 篇分镜修改`);
+                toast(`已保存第 ${idx + 1} 篇分镜${hasBatchIPRefs ? "与 IP 出镜" : ""}设置`);
               } catch (e) {
                 toast(e.message || "保存分镜失败");
               }
             },
-          }, "💾 保存分镜修改"));
+          }, hasBatchIPRefs ? "💾 保存分镜与 IP 设置" : "💾 保存分镜修改"));
         }
         det.appendChild(slidesEditor);
         slidesBox = det;
@@ -1809,68 +2072,269 @@ export function createXhsBatchController({
           class: "btn btn-sm btn-primary",
           onClick: () => ctx.go("works", { tab: "posts", openPost: postObj.id }),
         }, "📱 预览/编辑笔记") : null,
-        (it.runId && doneImgs.length > 0) ? el("button", {
+        (selectedItem.runId && doneImgs.length > 0) ? el("button", {
           type: "button",
           class: "btn btn-sm",
           title: "打开本篇图片存放目录",
-          onClick: () => revealWorkPath({ runId: it.runId }),
+          onClick: () => revealWorkPath({ runId: selectedItem.runId }),
         }, "📂 打开目录") : null,
-        (!isRunning && (it.status === "partial" || it.status === "failed")) ? el("button", {
+        (!isRunning && (selectedItem.status === "partial" || selectedItem.status === "failed")) ? el("button", {
           type: "button",
           class: "btn btn-sm",
           onClick: async () => {
             try {
-              await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.id)}/retry`, { stage: "images" });
+              await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "images" });
               toast(`已开始补跑第 ${idx + 1} 篇失败图片`);
               renderDrawer();
             } catch (e) { toast(e.message); }
           },
         }, "↻ 重跑失败图") : null,
-        (!isRunning && it.runId && ["done", "partial", "copy_failed"].includes(it.status)) ? el("button", {
+        (!isRunning && selectedItem.runId && ["done", "partial", "copy_failed"].includes(selectedItem.status)) ? el("button", {
           type: "button",
           class: "btn btn-sm",
           onClick: async () => {
             try {
-              await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.id)}/retry`, { stage: "copy" });
+              await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "copy" });
               toast(`正在重写第 ${idx + 1} 篇文案`);
               renderDrawer();
             } catch (e) { toast(e.message); }
           },
         }, "✍️ 重写文案") : null,
-        (!isRunning && it.status !== "pending") ? el("button", {
+        (!isRunning && selectedItem.status !== "pending") ? el("button", {
           type: "button",
           class: "btn btn-sm",
           onClick: async () => {
             try {
-              await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.id)}/retry`, { stage: "all" });
+              await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "all" });
               toast(`已重置并重新生成第 ${idx + 1} 篇`);
               renderDrawer();
             } catch (e) { toast(e.message); }
           },
-        }, "🔄 重做") : null
+        }, "🔄 整篇重做") : null
       );
 
-      const styleCode = it.resolvedStyle || it.styleOverride || "";
-      const card = el("div", { class: "card col pc-xhs-batch-item" + (!it.enabled ? " is-disabled" : ""), style: { padding: "10px 12px", gap: "7px" } });
-      appendNodes(card,
+      const styleCode = selectedItem.resolvedStyle || selectedItem.styleOverride || "";
+      const detailCard = el("div", { class: "card col pc-xhs-detail-card", style: { padding: "12px", gap: "10px" } });
+      appendNodes(detailCard,
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "flex-start", gap: "8px" } },
-          el("strong", { style: { fontSize: "12.5px", lineHeight: "1.45" } }, `${idx + 1}. ${it.topic}`),
+          el("strong", { style: { fontSize: "13px", lineHeight: "1.45" } }, `${idx + 1}. ${selectedItem.topic}`),
           el("span", { class: "badge " + tm.cls, style: { flexShrink: "0" } }, tm.label)
         ),
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-          styleCode ? renderStyleChip(styleCode, { size: "xs", reason: it.styleReason || "" }) : el("span", { class: "muted", style: { fontSize: "11px" } }, "画风待分配"),
-          el("span", { class: "muted", style: { fontSize: "11px" } }, `${it.imageCount} 图`)
+          styleCode ? renderStyleChip(styleCode, { size: "xs", reason: selectedItem.styleReason || "" }) : el("span", { class: "muted", style: { fontSize: "11px" } }, "画风待分配"),
+          el("span", { class: "muted mono", style: { fontSize: "11px" } }, `${doneImgs.length}/${selectedItem.imageCount} 图`),
+          hasBatchIPRefs && slides.length ? el("span", { class: "badge badge-accent", style: { fontSize: "10.5px" } }, `🪪 IP ${ipSlideCount}/${slides.length} 页`) : null
         ),
-        postObj?.title ? el("div", { class: "pc-xhs-post-title-line" }, `📝 ${postObj.title}`) : null,
-        it.error ? el("div", { style: { fontSize: "11.5px", color: "#b74227", lineHeight: "1.45" } }, it.error) : null,
-        thumbStrip,
-        slidesBox,
-        itemActs.childNodes.length ? itemActs : null
+        selectedItem.error ? el("div", { style: { fontSize: "11.5px", color: "#b74227", lineHeight: "1.45" } }, selectedItem.error) : null,
+        imgGrid,
+        copyCard,
+        itemActs.childNodes.length ? itemActs : null,
+        slidesBox
       );
-      listWrap.appendChild(card);
-    });
 
-    appendNodes(drawerBody, headerCard, filterBar, listWrap);
+      appendNodes(contentHost, navBar, detailCard);
+    };
+
+    // ---------- L1: Compact Master Directory ----------
+    const renderMasterLevel = () => {
+      clear(contentHost);
+      const activeCount = allItems.filter((it) => ["planning", "plan_ready", "generating", "copywriting", "assembling"].includes(it.status)).length;
+      const doneCount = allItems.filter((it) => it.status === "done").length;
+      const issueCount = allItems.filter((it) => ["failed", "partial", "copy_failed"].includes(it.status)).length;
+      const pendingCount = allItems.filter((it) => it.status === "pending").length;
+
+      const filterBar = el("div", { class: "pc-xhs-filter-bar", role: "tablist" },
+        ...[
+          ["all", `全部 (${allItems.length})`],
+          ["active", `进行中 (${activeCount})`],
+          ["done", `已完成 (${doneCount})`],
+          ...(issueCount > 0 ? [["issue", `异常 (${issueCount})`]] : []),
+          ...(pendingCount > 0 ? [["pending", `待跑 (${pendingCount})`]] : []),
+        ].map(([fid, flabel]) => el("button", {
+          type: "button",
+          class: "pc-xhs-filter-pill" + (drawerFilter === fid ? " is-active" : ""),
+          onClick: () => {
+            drawerFilter = fid;
+            drawerPageLimit = 15;
+            renderMasterLevel();
+          },
+        }, flabel))
+      );
+
+      const listWrap = el("div", { class: "col", style: { gap: "6px" } });
+
+      const paintDirectoryRows = () => {
+        clear(listWrap);
+        const q = drawerSearch.trim();
+        const visibleItems = allItems.filter((it) => matchesFilter(it, drawerFilter, q));
+        if (!visibleItems.length) {
+          listWrap.appendChild(el("div", { class: "muted", style: { padding: "16px", textAlign: "center", fontSize: "12px" } }, "当前筛选下暂无篇目"));
+          return;
+        }
+
+        // Quick-jump callout when list is large and there is an active or failed topic
+        if (!q && drawerFilter === "all" && allItems.length >= 6) {
+          const focusIssue = allItems.find((it) => ["failed", "partial", "copy_failed"].includes(it.status));
+          const focusActive = allItems.find((it) => ["planning", "generating", "copywriting", "assembling"].includes(it.status));
+          const spotlight = focusIssue || focusActive;
+          if (spotlight) {
+            listWrap.appendChild(el("button", {
+              type: "button",
+              class: "pc-xhs-spotlight-bar" + (focusIssue ? " is-issue" : ""),
+              onClick: () => {
+                drawerSelectedTopicId = spotlight.id;
+                renderDetailLevel(spotlight);
+              },
+            },
+              el("span", null, focusIssue ? `⚠ 第 ${(spotlight.index ?? 0) + 1} 篇存在异常：${spotlight.topic}` : `⚡ 正在处理第 ${(spotlight.index ?? 0) + 1} 篇：${spotlight.topic}`),
+              el("span", { style: { flexShrink: "0", fontWeight: "600" } }, "查看 ›")
+            ));
+          }
+        }
+
+        const shown = visibleItems.slice(0, drawerPageLimit);
+        shown.forEach((it) => {
+          const idx = it.index ?? 0;
+          const tm = TOPIC_STATUS_META[it.status] || { label: it.status, cls: "" };
+          const runObj = it.runId ? runs[it.runId] : null;
+          const postObj = it.postId ? posts[it.postId] : null;
+          const imgs = runObj?.images || [];
+          const doneImgs = imgs.filter((im) => im.status === "done" && (im.thumb || im.path));
+          const firstImg = doneImgs[0] || null;
+          const slides = Array.isArray(it.planSlides) ? it.planSlides : [];
+          const ipCnt = hasBatchIPRefs && slides.length ? slides.filter((s, k) => slideUsesIp(s, k, slides.length)).length : 0;
+          const styleCode = it.resolvedStyle || it.styleOverride || "";
+
+          const coverEl = firstImg
+            ? el("img", { class: "pc-xhs-dir-cover", src: localImg(firstImg.thumb || firstImg.path, 160), alt: "", loading: "lazy" })
+            : el("div", { class: "pc-xhs-dir-cover is-ph" + (["failed", "copy_failed"].includes(it.status) ? " is-failed" : "") },
+                ["generating", "planning", "copywriting", "assembling"].includes(it.status) ? "⚡"
+                  : ["failed", "copy_failed"].includes(it.status) ? "!"
+                  : it.status === "skipped" ? "—"
+                  : `${idx + 1}`
+              );
+
+          const metaParts = [
+            styleCode || "画风待定",
+            `图 ${doneImgs.length}/${it.imageCount}`,
+          ];
+          if (hasBatchIPRefs && slides.length) metaParts.push(`🪪 IP×${ipCnt}`);
+          if (postObj?.id) metaParts.push("笔记✓");
+
+          const quickBtn = postObj?.id
+            ? el("button", {
+                type: "button",
+                class: "icon-btn pc-xhs-dir-quick",
+                title: "预览/编辑笔记",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  ctx.go("works", { tab: "posts", openPost: postObj.id });
+                },
+              }, "📱")
+            : (!isRunning && (it.status === "partial" || it.status === "failed"))
+              ? el("button", {
+                  type: "button",
+                  class: "icon-btn pc-xhs-dir-quick",
+                  title: "补跑失败图片",
+                  onClick: async (e) => {
+                    e.stopPropagation();
+                    try {
+                      await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.id)}/retry`, { stage: "images" });
+                      toast(`已开始补跑第 ${idx + 1} 篇失败图片`);
+                      renderDrawer();
+                    } catch (err) { toast(err.message); }
+                  },
+                }, "↻")
+              : null;
+
+          const row = el("div", {
+            class: "pc-xhs-dir-row" + (!it.enabled ? " is-disabled" : "") + (["failed", "partial", "copy_failed"].includes(it.status) ? " is-issue" : ""),
+            role: "button",
+            tabIndex: "0",
+            title: "点击进入单篇详情、查看全部配图与分镜 IP 开关",
+            onClick: () => {
+              drawerSelectedTopicId = it.id;
+              renderDetailLevel(it);
+            },
+          },
+            coverEl,
+            el("div", { class: "pc-xhs-dir-main" },
+              el("div", { class: "pc-xhs-dir-title" }, `${idx + 1}. ${it.topic}`),
+              el("div", { class: "pc-xhs-dir-sub muted" }, metaParts.join(" · "))
+            ),
+            el("div", { class: "pc-xhs-dir-right" },
+              el("span", { class: "badge " + tm.cls }, tm.label),
+              quickBtn,
+              el("span", { class: "pc-xhs-dir-chev muted" }, "›")
+            )
+          );
+          row.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              drawerSelectedTopicId = it.id;
+              renderDetailLevel(it);
+            }
+          });
+          listWrap.appendChild(row);
+        });
+
+        if (visibleItems.length > shown.length) {
+          const rem = visibleItems.length - shown.length;
+          listWrap.appendChild(el("div", { class: "row", style: { justifyContent: "center", gap: "8px", padding: "6px 0" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                drawerPageLimit += 15;
+                paintDirectoryRows();
+              },
+            }, `展开更多（还有 ${rem} 篇）`),
+            rem > 15 ? el("button", {
+              type: "button",
+              class: "pc-xhs-mini-link",
+              onClick: () => {
+                drawerPageLimit = visibleItems.length;
+                paintDirectoryRows();
+              },
+            }, "全部展开") : null
+          ));
+        }
+      };
+
+      let searchBox = null;
+      if (allItems.length >= 6) {
+        const sIn = el("input", {
+          class: "input",
+          type: "search",
+          "data-xhs-drawer-search": "1",
+          value: drawerSearch,
+          placeholder: `搜索 ${allItems.length} 篇选题标题或画风…`,
+          style: { fontSize: "12px", padding: "5px 9px" },
+        });
+        sIn.addEventListener("input", () => {
+          drawerSearch = sIn.value;
+          drawerPageLimit = 15;
+          paintDirectoryRows();
+        });
+        searchBox = sIn;
+      }
+
+      paintDirectoryRows();
+      appendNodes(contentHost, filterBar, searchBox, listWrap);
+      if (wasSearchFocused && searchBox) {
+        searchBox.focus();
+        try { searchBox.setSelectionRange(prevSearchSelStart, prevSearchSelStart); } catch {}
+      }
+    };
+
+    const selectedItem = drawerSelectedTopicId ? allItems.find((it) => it.id === drawerSelectedTopicId) : null;
+    if (selectedItem) {
+      renderDetailLevel(selectedItem);
+    } else {
+      renderMasterLevel();
+    }
+
+    appendNodes(drawerBody, headerCard, contentHost);
   }
 
   // ==================== Recoverable Batch Banner ====================

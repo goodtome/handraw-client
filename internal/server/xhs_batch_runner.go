@@ -1068,6 +1068,10 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	it := b.Items[idx]
 	count := clampBatchImageCount(it.ImageCount, b.Persona.DefaultImageCount)
 	fixedStyle, styleReason, aiCands := r.resolveDeterministicStyle(ctx, b, idx)
+	ipSpecs, _ := splitBatchRefs(b)
+	hasIPRefs := len(ipSpecs) > 0
+	ipMode := NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+	useIPPlanning := hasIPRefs && ipMode != IPRefModeNone
 
 	var sys strings.Builder
 	sys.WriteString("你是资深小红书图文视觉策划师。请根据博主身份、单篇选题和目标图片张数，规划一套结构清晰、可直接生图的小红书多图分镜。\n")
@@ -1075,11 +1079,27 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	sys.WriteString(fmt.Sprintf("1. 必须严格规划 %d 页分镜：第 1 页为高点击封面（role=cover），中间页为核心干货/步骤/对比（role=body），最后一页（张数>=3时）为总结清单或互动引导（role=summary）。\n", count))
 	sys.WriteString("2. 每页提供：title（页标题，<=12字）、theme（具体画面视觉描述，包含构图、主体与关键元素，30~70字）、text（画面上要呈现的精炼短文字，封面突出主标题，内容页1~2句要点）。\n")
 	sys.WriteString("3. 所有画面描述必须紧扣博主身份与本篇选题，避免空洞套话。\n")
+	nextRule := 4
+	if useIPPlanning {
+		switch ipMode {
+		case IPRefModeAll:
+			sys.WriteString(fmt.Sprintf("%d. 本博主配有固定 IP 形象参考图且策略为「每页出镜」：请为每页设置 useRef=true、refReason（12字内理由），并在每页 theme 中自然安排该 IP 形象的动作或表情。\n", nextRule))
+		case IPRefModeCoverSummary:
+			sys.WriteString(fmt.Sprintf("%d. 本博主配有固定 IP 形象参考图且策略为「仅封面与结尾出镜」：封面（cover）与结尾（summary）页请设 useRef=true 并在 theme 中安排 IP 出镜；其余中间干货页设 useRef=false 且 theme 不要强行画人物，专注信息/物件/场景可视化，每页附 12 字内 refReason。\n", nextRule))
+		default: // auto
+			sys.WriteString(fmt.Sprintf("%d. 本博主配有固定 IP 形象参考图，请你按每页内容智能决定是否传入 IP 参考图（输出 useRef: true/false 与 12 字内 refReason）：封面主视觉、情绪体验/情景互动/试吃测评、结尾引导页优先设 useRef=true（在 theme 中自然写入 IP 形象动作）；纯数据对比表、食材/清单罗列、步骤图解或特写物件页请设 useRef=false（theme 不要强行塞人物，保持信息构图清爽）。\n", nextRule))
+		}
+		nextRule++
+	}
 	if len(aiCands) > 0 {
-		sys.WriteString("4. 你必须从下方「可选画风候选列表」中为本篇挑选 1 个最贴合的 style 编号（整篇所有页共用这 1 个画风），并用 15 字内写出 styleReason。\n")
+		sys.WriteString(fmt.Sprintf("%d. 你必须从下方「可选画风候选列表」中为本篇挑选 1 个最贴合的 style 编号（整篇所有页共用这 1 个画风），并用 15 字内写出 styleReason。\n", nextRule))
 	}
 	sys.WriteString("严格只输出一个 JSON 对象，不要包含 Markdown 代码块或任何额外解释：\n")
-	sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"封面","theme":"画面描述","text":"画面文字"}]}`)
+	if useIPPlanning {
+		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"封面","theme":"画面描述","text":"画面文字","useRef":true,"refReason":"封面IP出镜吸睛"}]}`)
+	} else {
+		sys.WriteString(`{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","title":"封面","theme":"画面描述","text":"画面文字"}]}`)
+	}
 
 	var user strings.Builder
 	if b.Persona.Name != "" || b.Persona.Niche != "" {
@@ -1093,6 +1113,24 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	}
 	if b.Persona.Taboos != "" {
 		user.WriteString("【避雷/禁忌】" + b.Persona.Taboos + "\n")
+	}
+	if useIPPlanning {
+		ipDesc := strings.TrimSpace(b.Persona.IPDescription)
+		if ipDesc == "" {
+			var parts []string
+			for _, sp := range ipSpecs {
+				if note := strings.TrimSpace(sp.Note); note != "" {
+					parts = append(parts, note)
+				} else if lbl := strings.TrimSpace(sp.Label); lbl != "" {
+					parts = append(parts, lbl)
+				}
+			}
+			ipDesc = strings.Join(parts, "；")
+		}
+		if ipDesc == "" {
+			ipDesc = fmt.Sprintf("已上传 %d 张固定博主 IP 角色参考图", len(ipSpecs))
+		}
+		user.WriteString(fmt.Sprintf("【固定 IP 形象参考图】%s（共 %d 张，出镜策略：%s）\n", ipDesc, len(ipSpecs), ipMode))
 	}
 	user.WriteString("【本篇选题】" + it.Topic + "\n")
 	if it.Angle != "" {
@@ -1152,12 +1190,14 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 			}
 		}
 		slides = append(slides, BatchSlidePlan{
-			Index:  len(slides),
-			Role:   role,
-			Title:  strings.TrimSpace(sl.Title),
-			Theme:  theme,
-			Text:   strings.TrimSpace(sl.Text),
-			Layout: strings.TrimSpace(sl.Layout),
+			Index:     len(slides),
+			Role:      role,
+			Title:     strings.TrimSpace(sl.Title),
+			Theme:     theme,
+			Text:      strings.TrimSpace(sl.Text),
+			Layout:    strings.TrimSpace(sl.Layout),
+			UseRef:    sl.UseRef,
+			RefReason: strings.TrimSpace(sl.RefReason),
 		})
 		if len(slides) >= count {
 			break
@@ -1188,6 +1228,7 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 			Text:  text,
 		})
 	}
+	slides = applyIPRefModeToSlides(slides, ipMode, hasIPRefs)
 
 	resolvedStyle := fixedStyle
 	resolvedReason := styleReason
@@ -1242,14 +1283,30 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 	}
 
 	// Build generateRequest from the topic's pinned planSlides and resolvedStyle.
+	// Deliver IP/character reference images strictly per slide according to sl.UseRef (#273).
+	ipSpecs, globalSpecs := splitBatchRefs(b)
+	hasIPRefs := len(ipSpecs) > 0
 	items := make([]generateItem, 0, len(it.PlanSlides))
-	for _, sl := range it.PlanSlides {
+	for sIdx, sl := range it.PlanSlides {
 		layout := firstStr(sl.Layout, b.VisualConfig.Layout, b.Persona.DefaultLayout)
 		ratio := firstStr(b.VisualConfig.Ratio, b.Persona.DefaultRatio, "3:4")
 		mode := firstStr(b.VisualConfig.Mode, "graphic-text")
 		extra := ""
 		if b.VisualConfig.Whitespace != "" {
 			extra = "留白程度：" + b.VisualConfig.Whitespace
+		}
+		var slideSpecs []generateItemRef
+		if slideShouldUseIPRef(b, sl, sIdx, len(it.PlanSlides), hasIPRefs) {
+			slideSpecs = append(slideSpecs, ipSpecs...)
+		}
+		if len(globalSpecs) > 0 {
+			slideSpecs = append(slideSpecs, globalSpecs...)
+		}
+		var slideRefs []string
+		for _, sp := range slideSpecs {
+			if p := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)); p != "" {
+				slideRefs = append(slideRefs, p)
+			}
 		}
 		items = append(items, generateItem{
 			Theme:    sl.Theme,
@@ -1263,8 +1320,8 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 			Ratio:    ratio,
 			Mode:     mode,
 			Extra:    extra,
-			Refs:     b.VisualConfig.Refs,
-			RefSpecs: b.VisualConfig.RefSpecs,
+			Refs:     slideRefs,
+			RefSpecs: slideSpecs,
 		})
 	}
 
@@ -1284,8 +1341,8 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 		GroupTitle:      firstStr(b.Title, b.Persona.Name, "小红书批量笔记"),
 		OutputRelDir:    batchOutputRelDir(b),
 		OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
-		Refs:            b.VisualConfig.Refs,
-		Items:           items,
+		// Leave top-level Refs empty so executeGenerate never leaks IP refs onto useRef=false slides.
+		Items: items,
 	}
 
 	res, err := r.s.executeGenerate(ctx, req)

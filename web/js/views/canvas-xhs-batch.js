@@ -1549,11 +1549,39 @@ export function createXhsBatchController({
   }
 
   // ==================== Recoverable Batch Banner ====================
+  const DISMISSED_BANNERS_KEY = "handraw_xhs_dismissed_banners";
+  function readDismissedBanners() {
+    try {
+      const raw = localStorage.getItem(DISMISSED_BANNERS_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  function dismissBatchBanner(batch) {
+    if (!batch?.id) return;
+    try {
+      const map = readDismissedBanners();
+      map[batch.id] = `${batch.status || ""}:${batch.updatedAt || ""}`;
+      const keys = Object.keys(map);
+      if (keys.length > 40) {
+        keys.slice(0, keys.length - 40).forEach((k) => delete map[k]);
+      }
+      localStorage.setItem(DISMISSED_BANNERS_KEY, JSON.stringify(map));
+    } catch {}
+  }
+  function isBatchBannerDismissed(batch) {
+    if (!batch?.id) return false;
+    const map = readDismissedBanners();
+    return map[batch.id] === `${batch.status || ""}:${batch.updatedAt || ""}`;
+  }
+
   async function checkRecoverableBatches(bannerEl) {
     if (!bannerEl) return;
     try {
       const res = await api("GET", "/api/canvas/batches?recoverable=1");
-      const items = res?.items || [];
+      const items = (res?.items || []).filter((it) => it?.batch && !isBatchBannerDismissed(it.batch));
       if (!items.length) {
         bannerEl.hidden = true;
         clear(bannerEl);
@@ -1566,10 +1594,21 @@ export function createXhsBatchController({
       clear(bannerEl);
       const meta = BATCH_STATUS_META[b.status] || { label: b.status };
       bannerEl.hidden = false;
+      const hideBanner = () => {
+        bannerEl.hidden = true;
+        clear(bannerEl);
+      };
       const rightActs = el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } });
       appendNodes(rightActs,
         b.status !== "running"
-          ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => resumeBatch(b.id) }, "▶ 一键续跑")
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: async () => {
+                await resumeBatch(b.id);
+                hideBanner();
+              },
+            }, "▶ 一键续跑")
           : null,
         el("button", {
           type: "button",
@@ -1580,11 +1619,33 @@ export function createXhsBatchController({
             renderDrawer();
           },
         }, "查看详情"),
+        b.status !== "running"
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "永久结束该暂停批次，不再提醒续跑（已完成作品不受影响）",
+              onClick: async () => {
+                try {
+                  await api("POST", `/api/canvas/batch/${encodeURIComponent(b.id)}/cancel`);
+                  dismissBatchBanner(b);
+                  hideBanner();
+                  toast("已结束该批量任务");
+                  await checkRecoverableBatches(bannerEl);
+                } catch (e) {
+                  toast(e?.message || "结束任务失败");
+                }
+              },
+            }, "结束任务")
+          : null,
         el("button", {
           type: "button",
           class: "icon-btn",
           "aria-label": "关闭提醒",
-          onClick: () => { bannerEl.hidden = true; },
+          title: "关闭此提醒",
+          onClick: () => {
+            dismissBatchBanner(b);
+            hideBanner();
+          },
         }, "×")
       );
       appendNodes(bannerEl,
@@ -1596,6 +1657,7 @@ export function createXhsBatchController({
       );
     } catch {
       bannerEl.hidden = true;
+      clear(bannerEl);
     }
   }
 

@@ -670,3 +670,31 @@ func TestXHSBatchAIAutoSkipsSiteOnlyStylesAndResumeAppliesUpdatedPool(t *testing
 		t.Fatalf("expected completed topic with 2 images and post, got status=%q post=%q imgs=%d", done.Items[0].Status, done.Items[0].PostID, imgHits.Load())
 	}
 }
+
+func TestXHSBatchRecoverableExcludesRunning(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	runner := srv.xhsBatch()
+	runner.mu.Lock()
+	_ = runner.saveDocLocked(&XHSBatchDoc{ID: "bat_run_1", Title: "正在运行", Status: "running"})
+	_ = runner.saveDocLocked(&XHSBatchDoc{ID: "bat_pause_1", Title: "异常暂停", Status: "paused_error"})
+	_ = runner.saveDocLocked(&XHSBatchDoc{ID: "bat_done_1", Title: "已完成", Status: "completed"})
+	runner.mu.Unlock()
+
+	rr := doReq(t, h, srv.Token, http.MethodGet, "/api/canvas/batches?recoverable=1", nil)
+	if rr.Code != 200 {
+		t.Fatalf("list recoverable batches failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var parsed struct {
+		Items []struct {
+			Batch XHSBatchDoc `json:"batch"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("decode response failed: %v", err)
+	}
+	if len(parsed.Items) != 1 || parsed.Items[0].Batch.ID != "bat_pause_1" {
+		t.Fatalf("expected only paused_error batch in recoverable=1, got %+v", parsed.Items)
+	}
+}

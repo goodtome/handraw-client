@@ -168,6 +168,29 @@ export function createXhsBatchController({
   let drawerRenderSeq = 0;
   let drawerFilter = "all"; // all | active | done | issue
   let sseRefreshTimer = null;
+  let activeBannerEl = null;
+  let activeBannerBatchId = "";
+  const RECOVERABLE_PAUSED_STATUSES = new Set([
+    "paused",
+    "paused_canary",
+    "paused_plan_review",
+    "paused_error",
+    "paused_recovered",
+  ]);
+
+  function isBatchOnCurrentCanvas(batchId) {
+    if (!batchId) return false;
+    if (state.activeBatchId === batchId) return true;
+    return (state.graph.nodes || []).some((n) => n.type === "batch_runner" && n.batchId === batchId);
+  }
+
+  function hideRecoverBannerIfMatch(batchId = "") {
+    if (!activeBannerEl) return;
+    if (batchId && activeBannerBatchId && activeBannerBatchId !== batchId) return;
+    activeBannerEl.hidden = true;
+    clear(activeBannerEl);
+    activeBannerBatchId = "";
+  }
 
   function findStyleObj(code) {
     if (!code) return null;
@@ -964,6 +987,24 @@ export function createXhsBatchController({
             type: "button",
             class: "btn btn-sm",
             onClick: () => {
+              (node.items || []).forEach((it) => { it.enabled = true; });
+              paint();
+              recordEdit(true);
+            },
+          }, "全选"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
+              (node.items || []).forEach((it) => { it.enabled = false; });
+              paint();
+              recordEdit(true);
+            },
+          }, "全不选"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
               node.items = [...(node.items || []), {
                 id: `tp_${Math.random().toString(36).slice(2, 8)}`,
                 topic: "",
@@ -1037,8 +1078,17 @@ export function createXhsBatchController({
     dirIn.addEventListener("input", () => { node.direction = dirIn.value; recordEdit(false); });
 
     const previewList = el("div", { class: "col pc-xhs-topics-preview", style: { gap: "5px" } });
-    items.slice(0, 5).forEach((it, idx) => {
-      const chk = el("input", { type: "checkbox", checked: it.enabled !== false });
+    previewList.addEventListener("wheel", (e) => {
+      if (previewList.scrollHeight > previewList.clientHeight) {
+        e.stopPropagation();
+      }
+    }, { passive: true });
+    items.forEach((it, idx) => {
+      const chk = el("input", {
+        type: "checkbox",
+        checked: it.enabled !== false,
+        "aria-label": `启用第 ${idx + 1} 条选题`,
+      });
       chk.addEventListener("change", () => { it.enabled = chk.checked; recordEdit(true); });
       const txt = el("input", { class: "input pc-xhs-inline-in", type: "text", value: it.topic || "", placeholder: `选题 #${idx + 1}` });
       txt.addEventListener("input", () => { it.topic = txt.value; recordEdit(false); });
@@ -1060,21 +1110,52 @@ export function createXhsBatchController({
         : null;
       previewList.appendChild(el("div", { class: "pc-xhs-topic-mini" + (it.enabled === false ? " is-disabled" : "") },
         chk,
+        el("span", { class: "pc-xhs-topic-idx mono" }, `${idx + 1}`),
         txt,
         nIn,
         el("span", { class: "muted", style: { fontSize: "10.5px" } }, "张"),
         stBadge
       ));
     });
-    if (items.length > 5) {
-      previewList.appendChild(el("span", { class: "muted", style: { fontSize: "11px" } }, `… 还有 ${items.length - 5} 条，点「审校全部」查看编辑`));
-    }
+
+    const downstreamRunners = (state.graph.edges || [])
+      .filter((e) => e.from === node.id)
+      .map((e) => (state.graph.nodes || []).find((n) => n.id === e.to && n.type === "batch_runner"))
+      .filter(Boolean);
+    const hasRunningBatch = downstreamRunners.some((rn) => rn.batchId && batchDetails.get(rn.batchId)?.batch?.status === "running");
+
+    const selectToolbar = items.length
+      ? el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          el("span", { class: "muted", style: { fontSize: "11px" } }, `全部选题（共 ${items.length} 条，勾谁跑谁）`),
+          el("div", { class: "row", style: { gap: "4px" } },
+            el("button", {
+              type: "button",
+              class: "pc-xhs-mini-link",
+              onClick: () => {
+                items.forEach((it) => { it.enabled = true; });
+                recordEdit(true);
+              },
+            }, "全选"),
+            el("button", {
+              type: "button",
+              class: "pc-xhs-mini-link",
+              onClick: () => {
+                items.forEach((it) => { it.enabled = false; });
+                recordEdit(true);
+              },
+            }, "全不选")
+          )
+        )
+      : null;
 
     appendNodes(wrap,
       el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "6px" } },
         el("span", { class: "badge" + (pNode?.niche ? " badge-ok" : " badge-warn") }, pNode?.niche ? `身份：${(pNode.name || pNode.niche).slice(0, 14)}` : "待连博主身份"),
-        el("span", { class: "badge badge-accent" }, `已选 ${enabledItems.length} 篇 · ${totalImgs} 图`)
+        el("span", { class: "badge badge-accent" }, `已选 ${enabledItems.length}/${items.length} 篇 · ${totalImgs} 图`)
       ),
+      hasRunningBatch
+        ? el("div", { class: "muted", style: { fontSize: "11px" } }, "提示：右侧批次正在运行，修改勾选/张数将在暂停续跑或下次启动时生效")
+        : null,
       el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap", alignItems: "center", fontSize: "12px" } },
         el("span", { class: "muted" }, "出题"), cntSel, el("span", { class: "muted" }, "篇"),
         el("span", { class: "muted", style: { marginLeft: "4px" } }, "默认"), defImgIn, el("span", { class: "muted" }, "图/篇")
@@ -1097,6 +1178,7 @@ export function createXhsBatchController({
           : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => openTopicsReviewModal(node) }, "📋 审校全部")
       ),
+      selectToolbar,
       previewList,
       el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
         el("button", { type: "button", class: "btn btn-sm", onClick: () => saveTopicsToFile(node, false) }, "💾 保存 .txt"),
@@ -1163,6 +1245,7 @@ export function createXhsBatchController({
         batchDetails.set(res.batch.id, res);
         state.activeBatchId = res.batch.id;
         state.activePanel = "batch";
+        hideRecoverBannerIfMatch(res.batch.id);
         recordEdit(true);
         await saveCanvas();
         toast("批量小红书任务已启动");
@@ -1225,6 +1308,7 @@ export function createXhsBatchController({
       if (res?.batch) batchDetails.set(batchId, { ...(batchDetails.get(batchId) || {}), ...res });
       state.activeBatchId = batchId;
       state.activePanel = "batch";
+      hideRecoverBannerIfMatch(batchId);
       toast("已同步最新配置并从断点继续执行");
       renderWorkspace();
     } catch (e) {
@@ -1236,6 +1320,7 @@ export function createXhsBatchController({
     try {
       const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/cancel`, {});
       if (res?.batch) batchDetails.set(batchId, { ...(batchDetails.get(batchId) || {}), ...res });
+      hideRecoverBannerIfMatch(batchId);
       toast("已取消批次（已完成笔记保留在 作品 → 笔记）");
       renderWorkspace();
     } catch (e) {
@@ -1271,7 +1356,7 @@ export function createXhsBatchController({
     const statusRow = el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } });
     appendNodes(statusRow,
       el("span", { class: "badge" + (pNode ? " badge-ok" : " badge-warn") }, pNode ? "身份 ✓" : "待连身份"),
-      el("span", { class: "badge" + (tNode && enabledTopics.length ? " badge-ok" : " badge-warn") }, tNode ? `选题 ${enabledTopics.length} 篇 / ${estImages} 图` : "待连选题"),
+      el("span", { class: "badge" + (tNode && enabledTopics.length ? " badge-ok" : " badge-warn") }, tNode ? `选题 ${enabledTopics.length}/${payload.items.length} 篇 · ${estImages} 图` : "待连选题"),
       visualConfig.refCount > 0 ? el("span", { class: "badge badge-accent" }, `固定参考图 ${visualConfig.refCount} 张`) : null
     );
 
@@ -1819,12 +1904,20 @@ export function createXhsBatchController({
 
   async function checkRecoverableBatches(bannerEl) {
     if (!bannerEl) return;
+    activeBannerEl = bannerEl;
     try {
       const res = await api("GET", "/api/canvas/batches?recoverable=1");
-      const items = (res?.items || []).filter((it) => it?.batch && !isBatchBannerDismissed(it.batch));
+      const items = (res?.items || []).filter((it) => {
+        const b = it?.batch;
+        if (!b || !RECOVERABLE_PAUSED_STATUSES.has(b.status)) return false;
+        if (isBatchOnCurrentCanvas(b.id)) return false;
+        if (isBatchBannerDismissed(b)) return false;
+        return true;
+      });
       if (!items.length) {
         bannerEl.hidden = true;
         clear(bannerEl);
+        activeBannerBatchId = "";
         return;
       }
       const top = items[0];
@@ -1833,10 +1926,12 @@ export function createXhsBatchController({
       batchDetails.set(b.id, top);
       clear(bannerEl);
       const meta = BATCH_STATUS_META[b.status] || { label: b.status };
+      activeBannerBatchId = b.id;
       bannerEl.hidden = false;
       const hideBanner = () => {
         bannerEl.hidden = true;
         clear(bannerEl);
+        activeBannerBatchId = "";
       };
       const rightActs = el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } });
       appendNodes(rightActs,
@@ -1905,6 +2000,9 @@ export function createXhsBatchController({
     if (!data?.batch?.id) return;
     const prev = batchDetails.get(data.batch.id) || {};
     batchDetails.set(data.batch.id, { ...prev, batch: data.batch, stats: data.stats });
+    if (activeBannerBatchId === data.batch.id && (!RECOVERABLE_PAUSED_STATUSES.has(data.batch.status) || isBatchOnCurrentCanvas(data.batch.id))) {
+      hideRecoverBannerIfMatch(data.batch.id);
+    }
     const hasNode = (state.graph.nodes || []).some((n) => n.type === "batch_runner" && n.batchId === data.batch.id);
     if (!hasNode && state.activeBatchId !== data.batch.id) return;
     clearTimeout(sseRefreshTimer);

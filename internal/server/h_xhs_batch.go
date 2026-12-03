@@ -351,7 +351,7 @@ func (s *Server) canvasBatchList(w http.ResponseWriter, r *http.Request) (any, e
 		normalizeBatchDoc(&b)
 		if recoverableOnly {
 			switch b.Status {
-			case "running", "paused", "paused_canary", "paused_plan_review", "paused_error", "paused_recovered":
+			case "paused", "paused_canary", "paused_plan_review", "paused_error", "paused_recovered":
 			default:
 				continue
 			}

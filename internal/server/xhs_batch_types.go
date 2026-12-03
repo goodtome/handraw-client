@@ -517,7 +517,7 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 			}
 			merged.StyleOverride = nextOverride
 			merged.Enabled = inc.Enabled
-			if !merged.Enabled && merged.Status == "pending" {
+			if !merged.Enabled && (merged.Status == "pending" || merged.Status == "plan_ready") {
 				merged.Status = "skipped"
 			} else if merged.Enabled && merged.Status == "skipped" {
 				merged.Status = "pending"

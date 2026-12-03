@@ -6961,7 +6961,32 @@ dialog.modal-resource-editor .modal-body {
 .pc-xhs-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--ink-muted); }
 .pc-xhs-field > span { font-weight: 500; }
 .pc-xhs-sec-label { font-size: 11.5px; font-weight: 600; color: var(--ink-muted); }
+.pc-xhs-topics-preview {
+  max-height: 270px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
 .pc-xhs-topic-mini { display: flex; align-items: center; gap: 5px; }
+.pc-xhs-topic-idx {
+  width: 18px;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  text-align: right;
+}
+.pc-xhs-mini-link {
+  border: none;
+  background: transparent;
+  padding: 1px 5px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  border-radius: 4px;
+}
+.pc-xhs-mini-link:hover {
+  color: var(--accent);
+  background: var(--surface-2);
+}
 .pc-xhs-topic-mini.is-disabled, .pc-xhs-topic-row.is-disabled, .pc-xhs-batch-item.is-disabled { opacity: 0.55; }
 .pc-xhs-inline-in { flex: 1; min-width: 0; padding: 4px 7px; font-size: 12px; }
 .pc-xhs-inline-cnt { width: 44px; padding: 4px 4px; font-size: 12px; text-align: center; }

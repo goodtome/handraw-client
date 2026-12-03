@@ -44,6 +44,21 @@ func HasBuiltinMarker(dir string) bool {
 	return err == nil
 }
 
+// ShouldUpgradeBuiltin reports whether dir should run EnsureBuiltin on startup:
+// true for builtin-seeded directories AND for legacy pre-v2 date-stamped
+// manifest packs (e.g. "2026.11.17.1") that must migrate to the embedded v2+
+// snapshot (#236, #264). False for newer signed semver manifest packs or
+// user-placed directories without markers.
+func ShouldUpgradeBuiltin(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	if HasBuiltinMarker(dir) {
+		return true
+	}
+	return isLegacyDateManifest(filepath.Join(dir, "manifest.json"))
+}
+
 // isLegacyDateManifest reports whether manifestPath is a pre-v2 date-stamped
 // standalone pack (e.g. "2026.11.17.1") created before #212 decoupled client
 // reference packs. Such legacy manifests must be upgraded to the embedded v2+

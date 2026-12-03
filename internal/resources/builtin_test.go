@@ -115,6 +115,9 @@ func TestEnsureBuiltinUpgradesLegacyDateManifestPack(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if !ShouldUpgradeBuiltin(dir) {
+		t.Fatalf("expected ShouldUpgradeBuiltin == true for legacy date manifest (#264)")
+	}
 	if err := EnsureBuiltin(dir); err != nil {
 		t.Fatalf("EnsureBuiltin failed on legacy date manifest: %v", err)
 	}
@@ -128,13 +131,22 @@ func TestEnsureBuiltinUpgradesLegacyDateManifestPack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load after legacy upgrade failed: %v", err)
 	}
-	if _, ok := p.Style("FA-002"); !ok {
-		t.Fatalf("expected upgraded builtin pack to contain FA-002")
+	for _, code := range []string{"FA-002", "FC-033", "fc-033", "FI-035"} {
+		if _, ok := p.Style(code); !ok {
+			t.Fatalf("expected upgraded builtin pack to contain %s", code)
+		}
 	}
 	if _, ok := p.Style("FA-001"); ok {
 		t.Fatalf("expected legacy FA-001 to be replaced during upgrade")
 	}
 	if got, err := os.ReadFile(cachedImg); err != nil || string(got) != "keep-me" {
 		t.Fatalf("expected cached image preserved, got %q err=%v", string(got), err)
+	}
+
+	// Non-legacy signed semver manifest must NOT trigger ShouldUpgradeBuiltin
+	signedDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(signedDir, "manifest.json"), []byte(`{"version":"2.5.0","files":[]}`), 0o644)
+	if ShouldUpgradeBuiltin(signedDir) {
+		t.Fatalf("expected ShouldUpgradeBuiltin == false for signed semver manifest")
 	}
 }

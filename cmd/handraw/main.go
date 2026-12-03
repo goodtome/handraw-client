@@ -127,7 +127,7 @@ func bootBackend(ctx context.Context) (*server.Server, func(), error) {
 	if bundledDir != "" {
 		_ = updater.InstallBundled(bundledDir, userPackDir)
 	}
-	if resources.HasBuiltinMarker(userPackDir) {
+	if resources.ShouldUpgradeBuiltin(userPackDir) {
 		if err := resources.EnsureBuiltin(userPackDir); err != nil {
 			log.Printf("升级内置参考资源包失败：%v", err)
 		}

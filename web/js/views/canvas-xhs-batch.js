@@ -438,7 +438,32 @@ export function createXhsBatchController({
   function renderPersonaNodeBody(node) {
     const wrap = el("div", { class: "col pc-xhs-node-body", style: { gap: "8px" } });
 
-    const presetSel = el("select", { class: "select select-sm", "aria-label": "选择博主预设或已存身份" });
+    const presetSel = el("select", {
+      class: "select select-sm",
+      style: { flex: "1", minWidth: "0" },
+      "aria-label": "选择博主预设或已存身份",
+    });
+
+    const delPresetBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-danger",
+      style: { flexShrink: "0", display: "none", padding: "4px 8px" },
+      hidden: true,
+      "aria-label": "删除当前常用身份",
+      title: "删除当前选中的常用身份",
+    }, "🗑");
+
+    const getSelectedCustomPersona = () =>
+      personasCache.find((p) => !p.builtin && p.id === node.presetId) || null;
+
+    const syncDelBtn = () => {
+      const cur = getSelectedCustomPersona();
+      delPresetBtn.hidden = !cur;
+      delPresetBtn.disabled = !cur;
+      delPresetBtn.style.display = cur ? "" : "none";
+      delPresetBtn.title = cur ? `删除常用身份「${cur.name}」` : "仅可删除「我的」常用身份";
+    };
+
     const fillPresets = () => {
       clear(presetSel);
       presetSel.appendChild(el("option", { value: CUSTOM_PRESET_ID }, "✨ 其他（自定义空白身份）"));
@@ -468,6 +493,7 @@ export function createXhsBatchController({
 
       const hasCur = Boolean(curId && curId !== CUSTOM_PRESET_ID && Array.from(presetSel.options).some((opt) => opt.value === curId));
       presetSel.value = hasCur ? curId : CUSTOM_PRESET_ID;
+      syncDelBtn();
     };
     fillPresets();
     if (!personasLoaded) {
@@ -514,8 +540,47 @@ export function createXhsBatchController({
         node.presetId = CUSTOM_PRESET_ID;
         presetSel.value = CUSTOM_PRESET_ID;
         node.name = derivePersonaNameFromNiche(node.niche);
+        syncDelBtn();
       }
     };
+
+    delPresetBtn.addEventListener("click", () => {
+      const cur = getSelectedCustomPersona();
+      if (!cur) return;
+      let deleting = false;
+      const doDelete = async () => {
+        if (deleting) return;
+        deleting = true;
+        try {
+          await api("DELETE", `/api/canvas/personas/${encodeURIComponent(cur.id)}`);
+          node.presetId = CUSTOM_PRESET_ID;
+          node.name = derivePersonaNameFromNiche(node.niche);
+          personasLoaded = false;
+          await ensurePersonasLoaded();
+          fillPresets();
+          recordEdit(false);
+          closeModal();
+          toast(`已删除常用身份「${cur.name}」`);
+        } catch (e) {
+          toast(e.message || "删除身份失败");
+        } finally {
+          deleting = false;
+        }
+      };
+      showModal(
+        "删除常用博主身份",
+        el("div", { class: "col", style: { gap: "8px" } },
+          el("div", null, `确定要删除常用身份「${cur.name}」吗？`),
+          el("div", { class: "muted", style: { fontSize: "12px" } },
+            "删除后将从「我的常用身份」列表移除，不会影响已生成的作品；当前表单已填写的内容会保留为自定义状态。"
+          )
+        ),
+        [
+          el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+          el("button", { type: "button", class: "btn btn-danger", onClick: doDelete }, "确认删除"),
+        ]
+      );
+    });
 
     presetSel.addEventListener("change", () => {
       if (presetSel.value === CUSTOM_PRESET_ID) {
@@ -533,6 +598,7 @@ export function createXhsBatchController({
         toneSel.value = "干货种草";
         pillarsIn.value = "";
         taboosIn.value = "";
+        syncDelBtn();
         recordEdit(false);
         nicheIn.focus();
         toast("已切换为空白自定义身份，请填写博主身份定位");
@@ -556,6 +622,7 @@ export function createXhsBatchController({
     const savePresetBtn = el("button", {
       type: "button",
       class: "btn btn-sm",
+      style: { flexShrink: "0" },
       title: "保存当前身份到我的常用身份库，下次新建画布可直接复用",
       onClick: () => {
         const nicheTrimmed = String(node.niche || "").trim();
@@ -682,7 +749,7 @@ export function createXhsBatchController({
     });
 
     appendNodes(wrap,
-      el("div", { class: "row", style: { gap: "6px" } }, presetSel, savePresetBtn),
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "nowrap" } }, presetSel, savePresetBtn, delPresetBtn),
       el("label", { class: "pc-xhs-field" }, el("span", null, "博主身份定位"), nicheIn),
       el("label", { class: "pc-xhs-field" }, el("span", null, "目标受众"), audienceIn),
       el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
